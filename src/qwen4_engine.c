@@ -125,6 +125,24 @@ static void q4_resolve_file(const char *dir, const char *name, char *out, size_t
 #define Q4_EMBED_ROW_BYTES_BF16 4096
 
 static const char *g_embed_name  = NULL; /* NULL = auto-prefer lossless qwen4_embed_bf16.bin if complete, else qwen4_embed.bin */
+static const char *g_experts_name = "qwen4_experts.bin";
+static int g_experts_explicit = 0;
+static void q4_resolve_experts_file(const char *dir, char *out, size_t cap) {
+    if (g_experts_explicit && g_experts_name && g_experts_name[0]) {
+        snprintf(out, cap, "%s/%s", dir, g_experts_name);
+        return;
+    }
+    char q3_cand[512];
+    snprintf(q3_cand, sizeof(q3_cand), "%s/qwen4_experts_q3.bin", dir);
+    if (access(q3_cand, R_OK) == 0) { snprintf(out, cap, "%s", q3_cand); return; }
+    snprintf(out, cap, "%s/qwen4_experts.bin", dir);
+    if (access(out, R_OK) == 0) return;
+    char exl3_cand[512];
+    snprintf(exl3_cand, sizeof(exl3_cand), "%s/qwen4_experts_exl3.bin", dir);
+    if (access(exl3_cand, R_OK) == 0) snprintf(out, cap, "%s", exl3_cand);
+}
+#include "qwen4_exl3_mcg3.h"
+#include "qwen4_q3_g64.h"
 static const char *g_engram_name = NULL; /* NULL = auto-prefer lossless qwen4_engram_bf16.bin if complete, else qwen4_engram.bin */
 static int g_ec_prewarm  = 0;            /* CLI --prewarm (server standalone_npu enables automatically via state_dir) */
 static int g_ec_save_hot = 0;            /* CLI --save-hot (server standalone_npu saves automatically on unload) */
@@ -1305,6 +1323,10 @@ typedef struct {
     uint32_t miss_va;
     int      miss_fd;
     int      npu_backed;
+    int      is_exl3;
+    int      is_q3;
+    size_t   expert_stride; /* Q4_EXPERT_STRIDE (1,769,472), Q4_EXL3_SLAB_BYTES (1,196,032), or Q4_Q3_SLAB_BYTES (1,376,256) */
+    uint64_t file_data_off; /* 0 for raw Q4 experts, 4096 for Q4EXL301 / Q4Q3G641 */
     uint64_t seen_in_step[Q4_LAYERS][4]; /* 1.28 KB bitmap: at most 1 W-TinyLFU touch per (layer, exp) across loop passes */
     uint8_t *direct_bounce[Q4_TOP_K]; /* 8 dedicated 1.77 MB 4KB-aligned buffers (zero aliasing for 1..8 misses) */
 } expert_cache_t;
@@ -1401,10 +1423,10 @@ static void ec_prewarm_worker(int tid, int nt, void *vctx) {
     for (int s = s0; s < s1; s++) {
         int key = c->keys[s];
         uint8_t *dst = ec->slots[s].host;
-        off_t off = (off_t)key * (off_t)Q4_EXPERT_STRIDE;
+        off_t off = (off_t)ec->file_data_off + (off_t)key * (off_t)ec->expert_stride;
         size_t done = 0;
-        while (done < (size_t)Q4_EXPERT_STRIDE) {
-            ssize_t r = pread(fd, dst + done, (size_t)Q4_EXPERT_STRIDE - done, off + (off_t)done);
+        while (done < ec->expert_stride) {
+            ssize_t r = pread(fd, dst + done, ec->expert_stride - done, off + (off_t)done);
             if (r <= 0) break;
             done += (size_t)r;
         }
@@ -1515,6 +1537,31 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
     memset(ec, 0, sizeof(*ec));
     ec->fd_normal = open(path, O_RDONLY);
     if (ec->fd_normal < 0) { perror("open experts"); return -1; }
+    ec->expert_stride = Q4_EXPERT_STRIDE;
+    ec->file_data_off = 0;
+    {
+        uint8_t magic8[8];
+        if (pread(ec->fd_normal, magic8, 8, 0) == 8 && memcmp(magic8, Q4_EXL3_MAGIC, 8) == 0) {
+            uint32_t hdr[7];
+            if (pread(ec->fd_normal, hdr, sizeof(hdr), 8) == (ssize_t)sizeof(hdr)) {
+                ec->is_exl3 = 1;
+                ec->expert_stride = (size_t)hdr[5];
+                ec->file_data_off = Q4_EXL3_HDR_BYTES;
+                q4_exl3_init_lut();
+                HEXA_LOG("[EXL3] Detected Q4EXL301 %ubpw (mcg=0x%08X, stride=%zu B, data_off=%llu B)",
+                         hdr[3], hdr[4], ec->expert_stride, (unsigned long long)ec->file_data_off);
+            }
+        } else if (pread(ec->fd_normal, magic8, 8, 0) == 8 && memcmp(magic8, Q4_Q3_MAGIC, 8) == 0) {
+            uint32_t hdr[6];
+            if (pread(ec->fd_normal, hdr, sizeof(hdr), 8) == (ssize_t)sizeof(hdr)) {
+                ec->is_q3 = 1;
+                ec->expert_stride = (size_t)hdr[3];
+                ec->file_data_off = Q4_Q3_HDR_BYTES;
+                HEXA_LOG("[Q3_g64] Detected Q4Q3G641 v%u (%ux%u, stride=%zu B, data_off=%llu B)",
+                         hdr[0], hdr[1], hdr[2], ec->expert_stride, (unsigned long long)ec->file_data_off);
+            }
+        }
+    }
 #ifdef O_DIRECT
     ec->fd_direct = open(path, O_RDONLY | O_DIRECT);
 #else
@@ -1548,8 +1595,8 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
         if (avail - 380 < target_mb) target_mb = (int)(avail - 380);
         if (target_mb < 0) target_mb = 0;
 
-        int max_t1 = (int)(((size_t)target_mb * 1024ULL * 1024ULL) / Q4_EXPERT_STRIDE) + 256;
-        int cap = max_t1 + 3584; /* headroom for up to ~6 GiB elastic Tier-2 Host-RAM slots */
+        int max_t1 = (int)(((size_t)target_mb * 1024ULL * 1024ULL) / ec->expert_stride) + 256;
+        int cap = max_t1 + 4608; /* headroom for up to ~6 GiB elastic Tier-2 Host-RAM slots (incl. 3.0b EXL3!) */
         ec->slots = (slot_loc_t *)calloc((size_t)cap, sizeof(slot_loc_t));
         ec->max_slots_cap = cap;
         int rem_mb = target_mb;
@@ -1559,9 +1606,9 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
             size_t csz = (size_t)cm * 1024ULL * 1024ULL;
             npu_chunk_t ch;
             if (npu_map_chunk(npu, csz, &ch) != 0) break;
-            int n_in_chunk = (int)((csz - 256ULL) / Q4_EXPERT_STRIDE);
+            int n_in_chunk = (int)((csz - 256ULL) / ec->expert_stride);
             for (int s = 0; s < n_in_chunk && ec->n_slots < max_t1; s++) {
-                uint32_t off = (uint32_t)((size_t)s * Q4_EXPERT_STRIDE);
+                uint32_t off = (uint32_t)((size_t)s * ec->expert_stride);
                 ec->slots[ec->n_slots++] = (slot_loc_t){ ch.host + off, ch.dsp_va + off, ch.fd, off };
             }
             rem_mb -= cm;
@@ -1571,8 +1618,8 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
         ec->slot_lru   = (uint64_t *)calloc((size_t)cap, sizeof(uint64_t));
         ec->slot_dirty = (uint8_t *)calloc((size_t)cap, sizeof(uint8_t));
         for (int i = 0; i < cap; i++) ec->slot_key[i] = -1;
-        fprintf(stderr, "[NPU-MOE-CACHE] Tier-1 rpcmem %d slots (%.0f MB) | MemAvail=%ld MB\n",
-                ec->n_tier1, (ec->n_tier1 * (double)Q4_EXPERT_STRIDE) / (1024.0 * 1024.0), get_mem_avail_mb());
+        fprintf(stderr, "[NPU-MOE-CACHE] Tier-1 rpcmem %d slots (%.0f MB, stride=%zu B) | MemAvail=%ld MB\n",
+                ec->n_tier1, (ec->n_tier1 * (double)ec->expert_stride) / (1024.0 * 1024.0), ec->expert_stride, get_mem_avail_mb());
         return 0;
     }
 #endif
@@ -1606,7 +1653,7 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
 static void expert_cache_attach_tier2(expert_cache_t *ec, int max_t2_mb, int min_avail_mb) {
     if (!ec || !ec->npu_backed || !ec->slots || max_t2_mb < 64) return;
     const size_t chunk_sz = 64ULL * 1024ULL * 1024ULL;
-    const int per_chunk = (int)(chunk_sz / Q4_EXPERT_STRIDE); /* 37 slots per ~62.4 MiB logical group */
+    const int per_chunk = (int)(chunk_sz / ec->expert_stride); /* 37 (Q4) or 56 (EXL3) slots per ~64 MiB group */
     long init_avail = get_mem_avail_mb();
     int added_mb = 0, added_slots = 0;
     while (added_mb + 62 <= max_t2_mb && ec->n_t2_chunks < Q4_MAX_T2_CHUNKS &&
@@ -1619,7 +1666,7 @@ static void expert_cache_attach_tier2(expert_cache_t *ec, int max_t2_mb, int min
         int got = 0;
         for (int s = 0; s < per_chunk; s++) {
             uint8_t *slot_buf = NULL;
-            if (posix_memalign((void **)&slot_buf, 4096, Q4_EXPERT_STRIDE) != 0 || !slot_buf) break;
+            if (posix_memalign((void **)&slot_buf, 4096, ec->expert_stride) != 0 || !slot_buf) break;
             int idx = ec->n_slots++;
             ec->slots[idx] = (slot_loc_t){ slot_buf, 0u, -1, 0u };
             ec->slot_key[idx] = -1;
@@ -1629,7 +1676,7 @@ static void expert_cache_attach_tier2(expert_cache_t *ec, int max_t2_mb, int min
         }
         if (got == 0) { ec->n_t2_chunks--; break; }
         ec->t2_chunk_slots[ci] = got;
-        added_mb += (int)(((size_t)got * Q4_EXPERT_STRIDE) / (1024ULL * 1024ULL));
+        added_mb += (int)(((size_t)got * ec->expert_stride) / (1024ULL * 1024ULL));
         added_slots += got;
         if (got < per_chunk) break;
     }
@@ -1945,7 +1992,7 @@ typedef struct {
     int B;
     const float    *x_all;
     const xq_cpu_t *xqs;
-    q4_top_ent_t    top[MAX_CPU_THREADS][4][Q4_LM_TOPK];
+    q4_top_ent_t    top[MAX_CPU_THREADS][6][Q4_LM_TOPK];
 } lm_cpu_q6s_ctx_t;
 
 static void lm_cpu_q6s_top48_worker(int tid, int nt, void *vctx) {
@@ -1955,8 +2002,8 @@ static void lm_cpu_q6s_top48_worker(int tid, int nt, void *vctx) {
     const uint8_t  *W = c->w;
     const uint16_t *S = c->s, *Bptr = c->b;
 
-    float th[4];
-    int   mi[4];
+    float th[6];
+    int   mi[6];
     for (int b = 0; b < B; b++) {
         for (int k = 0; k < Q4_LM_TOPK; k++) { c->top[tid][b][k].id = -1; c->top[tid][b][k].val = -1e30f; }
         th[b] = -1e30f; mi[b] = 0;
@@ -2106,7 +2153,7 @@ static void lm_cpu_q6s_top48_worker(int tid, int nt, void *vctx) {
     for (int r = r0; r < r1; r++) {
         const uint8_t  *wr = W + (size_t)r * 1536u;
         const uint16_t *sr = S + (size_t)r * 32u, *br = Bptr + (size_t)r * 32u;
-        float acc[4] = {0, 0, 0, 0};
+        float acc[6] = {0, 0, 0, 0, 0, 0};
         for (int g = 0; g < 32; g++) {
             const uint8_t *wg = wr + g * 48;
             uint8x16_t vlo0 = vld1q_u8(wg), vlo1 = vld1q_u8(wg + 16), vhi = vld1q_u8(wg + 32);
@@ -2419,6 +2466,7 @@ static void q4_state_destroy(q4_state_t *st) {
 }
 
 #include "qwen4_loop.h"
+#include "qwen4_csv_decode.h"
 
 typedef struct {
     dense_file_t dense;
@@ -2440,7 +2488,7 @@ typedef struct {
     int kvswap_test_pages;
     char kvswap_dir[256];
     int has_top48;
-    q4_top_ent_t last_top48[4][Q4_LM_TOPK];
+    q4_top_ent_t last_top48[6][Q4_LM_TOPK];
     double ple_io_s, moe_compute_s, dense_compute_s, lm_head_s;
     double p_hc_s, p_la_proj_s, p_la_state_s, p_fa_proj_s, p_fa_attn_s;
     double p_router_s, p_sh_exp_s, p_moe_npu_s, p_ple_comp_s;
@@ -2448,6 +2496,15 @@ typedef struct {
     uint64_t spec_launched, spec_hits;
     q4_loop_t loop;
     int loop_syn_log;
+    q4_csv_ctx_t csv;
+    int csv_enabled;
+    int csv_verify;
+    uint64_t csv_calls;
+    uint64_t csv_eval_rows;
+    uint64_t csv_verify_toks;
+    uint64_t csv_verify_mismatches;
+    double csv_time_s;
+    float csv_max_diff;
 #ifdef Q4_HAS_HEXAGON_NPU
     npu_ctx_t npu;
 #endif
@@ -2608,19 +2665,21 @@ static void npu_finish_hc_collapse_batch(npu_ctx_t *npu, int B, float *x_in_all,
     }
 }
 
-static void npu_run_moe_batch_submit(npu_ctx_t *npu, int B, int n_exp,
-                                     const q4_moe_batch_exp_t *exps,
-                                     const slot_loc_t *locs, const uint8_t *dirty_flags,
-                                     const float *x_all) {
+static void npu_run_moe_batch_submit_ex(npu_ctx_t *npu, int B, int n_exp,
+                                        const q4_moe_batch_exp_t *exps,
+                                        const slot_loc_t *locs, const uint8_t *dirty_flags,
+                                        const float *x_all, int exp_fmt, size_t exp_stride) {
     if (n_exp <= 0) return;
-    const uint32_t desc_off = Q4_NPU_IO_X_OFF + 32768u;
+    const uint32_t desc_off = Q4_NPU_IO_X_OFF + 65536u;
     const size_t x_bytes = (size_t)B * Q4_D * sizeof(float);
     const size_t d_bytes = (size_t)n_exp * sizeof(q4_moe_batch_exp_t);
     memcpy(npu->io_buf + Q4_NPU_IO_X_OFF, x_all, x_bytes);
     memcpy(npu->io_buf + desc_off, exps, d_bytes);
 
     q4_npu_cmd_t cmd; memset(&cmd, 0, sizeof(cmd));
-    cmd.moe_b.op       = Q4_OP_MOE_Q4_BATCH;
+    cmd.moe_b.op       = (exp_fmt == 2) ? Q4_OP_MOE_Q3_BATCH
+                       : (exp_fmt == 1) ? Q4_OP_MOE_EXL3_BATCH
+                                        : Q4_OP_MOE_Q4_BATCH;
     cmd.moe_b.batch    = (uint32_t)B;
     cmd.moe_b.n_exp    = (uint32_t)n_exp;
     cmd.moe_b.x_off    = Q4_NPU_IO_X_OFF;
@@ -2629,15 +2688,22 @@ static void npu_run_moe_batch_submit(npu_ctx_t *npu, int B, int n_exp,
 
     struct q4_dq_buffer txb[Q4_MOE_BATCH_MAX_EXP + 2];
     uint32_t n_txb = 0;
-    txb[n_txb++] = (struct q4_dq_buffer){ (uint32_t)npu->io_fd, (uint32_t)(32768u + d_bytes), Q4_NPU_IO_X_OFF,
+    txb[n_txb++] = (struct q4_dq_buffer){ (uint32_t)npu->io_fd, (uint32_t)(65536u + d_bytes), Q4_NPU_IO_X_OFF,
                                           Q4_DQ_BUF_FLUSH_SENDER | Q4_DQ_BUF_INVAL_RECIP, {0} };
     for (int i = 0; i < n_exp; i++) {
         if (dirty_flags && dirty_flags[i] && n_txb < 32u) {
-            txb[n_txb++] = (struct q4_dq_buffer){ (uint32_t)locs[i].fd, Q4_EXPERT_STRIDE, locs[i].chunk_off,
+            txb[n_txb++] = (struct q4_dq_buffer){ (uint32_t)locs[i].fd, (uint32_t)exp_stride, locs[i].chunk_off,
                                                   Q4_DQ_BUF_FLUSH_SENDER | Q4_DQ_BUF_INVAL_RECIP, {0} };
         }
     }
     npu_dq_submit(npu, &cmd, txb, n_txb);
+}
+
+static void npu_run_moe_batch_submit(npu_ctx_t *npu, int B, int n_exp,
+                                     const q4_moe_batch_exp_t *exps,
+                                     const slot_loc_t *locs, const uint8_t *dirty_flags,
+                                     const float *x_all) {
+    npu_run_moe_batch_submit_ex(npu, B, n_exp, exps, locs, dirty_flags, x_all, 0, Q4_EXPERT_STRIDE);
 }
 
 static void npu_run_moe_batch_finish(npu_ctx_t *npu, int B, float *y_out_all) {
@@ -2815,7 +2881,7 @@ static int q4_model_load(q4_model_t *m, const char *dir, const char *dense_name,
         if (dense_load_mmap(&m->dense, path) != 0) return -2;
     }
 
-    snprintf(path, sizeof(path), "%s/qwen4_experts.bin", dir);
+    q4_resolve_experts_file(dir, path, sizeof(path));
 #ifdef Q4_HAS_HEXAGON_NPU
     if (expert_cache_init(&m->experts, path, cache_mb, &m->npu) != 0) return -3;
 #else
@@ -4290,7 +4356,7 @@ static void io_pool_destroy(void) {
 static int32_t argmax_f(const float *v, int n, float *best_val);
 
 static inline int32_t q4_model_argmax(const q4_model_t *m, int b, const float *logits_row, float *best_v) {
-    if (m->has_top48 > b && b >= 0 && b < 4) {
+    if (m->has_top48 > b && b >= 0 && b < 6) {
         if (best_v) *best_v = m->last_top48[b][0].val;
         return m->last_top48[b][0].id;
     }
@@ -4327,7 +4393,7 @@ static void run_lm_head_top48_npu(q4_model_t *m, const float *x_all, int B) {
     lm_cpu_q6s_ctx_t cctx;
     int run_cpu = (m->dense.lm_head_cpu.out_dim > 0);
     if (run_cpu) {
-        xq_cpu_t xqs[4];
+        xq_cpu_t xqs[6];
 #if defined(Q4_HAS_ARM_DOT)
         for (int b = 0; b < B; b++) quantize_x_cpu(x_all + (size_t)b * Q4_D, Q4_D, 64, &xqs[b]);
 #endif
@@ -4374,15 +4440,373 @@ static void run_lm_head_top48_npu(q4_model_t *m, const float *x_all, int B) {
 }
 #endif
 
-static void run_lm_head(q4_model_t *m, const float *x_final, float *logits_out) {
+static inline float q4_csv_row_dot_q6s(const qmat_t *mat, int r, const xq_cpu_t *xq, const float *x) {
+    const uint8_t  *wr = (const uint8_t *)mat->w + (size_t)r * 1536u;
+    const uint16_t *sr = mat->s + (size_t)r * 32u;
+    const uint16_t *br = mat->b + (size_t)r * 32u;
+    float acc = 0.0f;
+#if defined(Q4_HAS_ARM_DOT)
+    const uint8x16_t m0f = vdupq_n_u8(0x0f);
+    const uint8x16_t m03 = vdupq_n_u8(0x03);
+    const uint8x16_t m30 = vdupq_n_u8(0x30);
+    (void)x;
+    for (int g = 0; g < 32; g++) {
+        const uint8_t *wg = wr + g * 48;
+        const int8_t  *qg = xq->q + g * 64;
+        uint8x16_t vlo0 = vld1q_u8(wg), vlo1 = vld1q_u8(wg + 16), vhi = vld1q_u8(wg + 32);
+        uint8x16_t w0 = vorrq_u8(vandq_u8(vlo0, m0f), vshlq_n_u8(vandq_u8(vhi, m03), 4));
+        uint8x16_t w1 = vorrq_u8(vshrq_n_u8(vlo0, 4), vandq_u8(vshlq_n_u8(vhi, 2), m30));
+        uint8x16_t w2 = vorrq_u8(vandq_u8(vlo1, m0f), vandq_u8(vhi, m30));
+        uint8x16_t w3 = vorrq_u8(vshrq_n_u8(vlo1, 4), vandq_u8(vshrq_n_u8(vhi, 2), m30));
+        int32x4_t d0 = q4_usdot_u4_6(q4_usdot_u4_6(vdupq_n_s32(0), w0, vld1q_s8(qg)),      w2, vld1q_s8(qg + 32));
+        int32x4_t d1 = q4_usdot_u4_6(q4_usdot_u4_6(vdupq_n_s32(0), w1, vld1q_s8(qg + 16)), w3, vld1q_s8(qg + 48));
+        acc += (bf16_to_f32(sr[g]) * xq->sc[g]) * (float)vaddvq_s32(vaddq_s32(d0, d1)) + bf16_to_f32(br[g]) * xq->sx[g];
+    }
+#else
+    (void)xq;
+    for (int g = 0; g < 32; g++) {
+        const uint8_t *wg = wr + g * 48;
+        const float *xg = x + g * 64;
+        float sw = 0.0f, sx = 0.0f;
+        for (int i = 0; i < 16; i++) {
+            uint8_t l0 = wg[i], l1 = wg[16 + i], hi = wg[32 + i];
+            uint32_t u0 = (l0 & 0x0fu) | ((hi & 3u) << 4);
+            uint32_t u1 = (l0 >> 4)    | (((hi >> 2) & 3u) << 4);
+            uint32_t u2 = (l1 & 0x0fu) | (((hi >> 4) & 3u) << 4);
+            uint32_t u3 = (l1 >> 4)    | (((hi >> 6) & 3u) << 4);
+            sw += (float)u0 * xg[i] + (float)u1 * xg[16 + i] + (float)u2 * xg[32 + i] + (float)u3 * xg[48 + i];
+            sx += xg[i] + xg[16 + i] + xg[32 + i] + xg[48 + i];
+        }
+        acc += bf16_to_f32(sr[g]) * sw + bf16_to_f32(br[g]) * sx;
+    }
+#endif
+    return acc;
+}
+
+static inline void q4_csv_unpack_q6_triplet(uint32_t w0, uint32_t w1, uint32_t w2, uint8_t *uk) {
+    uk[0]  = (uint8_t)( w0        & 63u); uk[1]  = (uint8_t)((w0 >>  6) & 63u);
+    uk[2]  = (uint8_t)((w0 >> 12) & 63u); uk[3]  = (uint8_t)((w0 >> 18) & 63u);
+    uk[4]  = (uint8_t)((w0 >> 24) & 63u); uk[5]  = (uint8_t)(((w0 >> 30) | (w1 << 2)) & 63u);
+    uk[6]  = (uint8_t)((w1 >>  4) & 63u); uk[7]  = (uint8_t)((w1 >> 10) & 63u);
+    uk[8]  = (uint8_t)((w1 >> 16) & 63u); uk[9]  = (uint8_t)((w1 >> 22) & 63u);
+    uk[10] = (uint8_t)(((w1 >> 28) | (w2 << 4)) & 63u); uk[11] = (uint8_t)((w2 >>  2) & 63u);
+    uk[12] = (uint8_t)((w2 >>  8) & 63u); uk[13] = (uint8_t)((w2 >> 14) & 63u);
+    uk[14] = (uint8_t)((w2 >> 20) & 63u); uk[15] = (uint8_t)((w2 >> 26) & 63u);
+}
+
+static inline float q4_csv_row_dot_q6p(const qmat_t *mat, int r, const xq_cpu_t *xq, const float *x) {
+    const uint32_t *wr = mat->w + (size_t)r * 384u;
+    const uint16_t *sr = mat->s + (size_t)r * 32u;
+    const uint16_t *br = mat->b + (size_t)r * 32u;
+    float acc = 0.0f;
+    uint8_t u[64] __attribute__((aligned(16)));
+    for (int ch = 0; ch < 4; ch++) {
+        const uint32_t *db = wr + ch * 96;
+        for (int gc = 0; gc < 8; gc++) {
+            int g = ch * 8 + gc;
+            for (int k = 0; k < 4; k++) {
+                int j = gc * 4 + k;
+                q4_csv_unpack_q6_triplet(db[j], db[32 + j], db[64 + j], u + k * 16);
+            }
+#if defined(Q4_HAS_ARM_DOT)
+            (void)x;
+            const int8_t *qg = xq->q + g * 64;
+            int32x4_t d0 = q4_usdot_u4_6(q4_usdot_u4_6(vdupq_n_s32(0), vld1q_u8(u),      vld1q_s8(qg)),
+                                         vld1q_u8(u + 32), vld1q_s8(qg + 32));
+            int32x4_t d1 = q4_usdot_u4_6(q4_usdot_u4_6(vdupq_n_s32(0), vld1q_u8(u + 16), vld1q_s8(qg + 16)),
+                                         vld1q_u8(u + 48), vld1q_s8(qg + 48));
+            acc += (bf16_to_f32(sr[g]) * xq->sc[g]) * (float)vaddvq_s32(vaddq_s32(d0, d1)) + bf16_to_f32(br[g]) * xq->sx[g];
+#else
+            (void)xq;
+            const float *xg = x + g * 64;
+            float sw = 0.0f, sx = 0.0f;
+            for (int i = 0; i < 64; i++) { sw += (float)u[i] * xg[i]; sx += xg[i]; }
+            acc += bf16_to_f32(sr[g]) * sw + bf16_to_f32(br[g]) * sx;
+#endif
+        }
+    }
+    return acc;
+}
+
+static inline float q4_csv_row_dot_q6raw(const qmat_t *mat, int r, const xq_cpu_t *xq, const float *x) {
+    const uint32_t *wr = mat->w + (size_t)r * 384u;
+    const uint16_t *sr = mat->s + (size_t)r * 32u;
+    const uint16_t *br = mat->b + (size_t)r * 32u;
+    float acc = 0.0f;
+    uint8_t u[64] __attribute__((aligned(16)));
+    for (int g = 0; g < 32; g++) {
+        const uint32_t *wg = wr + g * 12;
+        for (int k = 0; k < 4; k++) {
+            q4_csv_unpack_q6_triplet(wg[3 * k + 0], wg[3 * k + 1], wg[3 * k + 2], u + k * 16);
+        }
+#if defined(Q4_HAS_ARM_DOT)
+        (void)x;
+        const int8_t *qg = xq->q + g * 64;
+        int32x4_t d0 = q4_usdot_u4_6(q4_usdot_u4_6(vdupq_n_s32(0), vld1q_u8(u),      vld1q_s8(qg)),
+                                     vld1q_u8(u + 32), vld1q_s8(qg + 32));
+        int32x4_t d1 = q4_usdot_u4_6(q4_usdot_u4_6(vdupq_n_s32(0), vld1q_u8(u + 16), vld1q_s8(qg + 16)),
+                                     vld1q_u8(u + 48), vld1q_s8(qg + 48));
+        acc += (bf16_to_f32(sr[g]) * xq->sc[g]) * (float)vaddvq_s32(vaddq_s32(d0, d1)) + bf16_to_f32(br[g]) * xq->sx[g];
+#else
+        (void)xq;
+        const float *xg = x + g * 64;
+        float sw = 0.0f, sx = 0.0f;
+        for (int i = 0; i < 64; i++) { sw += (float)u[i] * xg[i]; sx += xg[i]; }
+        acc += bf16_to_f32(sr[g]) * sw + bf16_to_f32(br[g]) * sx;
+#endif
+    }
+    return acc;
+}
+
+static inline float q4_csv_row_dot_vocab(const q4_model_t *m, int32_t tid, const xq_cpu_t *xq, const float *x) {
 #ifdef Q4_HAS_HEXAGON_NPU
-    if (m->npu.enabled && m->dense.lm_head_npu_split) {
-        run_lm_head_top48_npu(m, x_final, 1);
+    if (m->dense.lm_head_npu_split) {
+        int r = (m->dense.lm_permuted && m->dense.lm_inv_perm) ? m->dense.lm_inv_perm[tid] : tid;
+        int lo_n = m->dense.lm_head_lo.out_dim;
+        int cpu_base = m->dense.lm_cpu_row_base;
+        if (r < lo_n)     return q4_csv_row_dot_q6p(&m->dense.lm_head_lo, r, xq, x);
+        if (r < cpu_base) return q4_csv_row_dot_q6p(&m->dense.lm_head_hi, r - lo_n, xq, x);
+        return q4_csv_row_dot_q6s(&m->dense.lm_head_cpu, r - cpu_base, xq, x);
+    }
+#endif
+    return q4_csv_row_dot_q6raw(&m->lm_head, tid, xq, x);
+}
+
+typedef struct {
+    const q4_csv_ctx_t *csv;
+    const float        *x_all;
+    const float        *h_norm;
+    int                 B;
+    q4_csv_cbound_t    *bounds;
+} csv_cent_ctx_t;
+
+static void csv_cent_worker(int tid, int nt, void *vctx) {
+    csv_cent_ctx_t *c = (csv_cent_ctx_t *)vctx;
+    const int C = c->csv->n_clusters, D = c->csv->dim, B = c->B;
+    const int c0 = (C * tid) / nt, c1 = (C * (tid + 1)) / nt;
+    const float eps = c->csv->eps_acc;
+    for (int ci = c0; ci < c1; ci++) {
+        const float *mu = c->csv->centroids + (size_t)ci * (size_t)D;
+        const float rad_eff = c->csv->radii[ci] + eps;
+        for (int b = 0; b < B; b++) {
+            const float *hb = c->x_all + (size_t)b * (size_t)D;
+#if defined(__aarch64__)
+            float32x4_t va0 = vdupq_n_f32(0.0f), va1 = vdupq_n_f32(0.0f);
+            float32x4_t va2 = vdupq_n_f32(0.0f), va3 = vdupq_n_f32(0.0f);
+            for (int d = 0; d < D; d += 16) {
+                va0 = vfmaq_f32(va0, vld1q_f32(mu + d),      vld1q_f32(hb + d));
+                va1 = vfmaq_f32(va1, vld1q_f32(mu + d + 4),  vld1q_f32(hb + d + 4));
+                va2 = vfmaq_f32(va2, vld1q_f32(mu + d + 8),  vld1q_f32(hb + d + 8));
+                va3 = vfmaq_f32(va3, vld1q_f32(mu + d + 12), vld1q_f32(hb + d + 12));
+            }
+            float dot = vaddvq_f32(vaddq_f32(vaddq_f32(va0, va1), vaddq_f32(va2, va3)));
+#else
+            float dot = 0.0f;
+            for (int d = 0; d < D; d++) dot += mu[d] * hb[d];
+#endif
+            q4_csv_cbound_t *dst = &c->bounds[(size_t)b * (size_t)C + (size_t)ci];
+            dst->cluster_id  = ci;
+            dst->upper_bound = dot + rad_eff * c->h_norm[b];
+        }
+    }
+}
+
+typedef struct {
+    const q4_model_t *m;
+    const xq_cpu_t   *xq;
+    const float      *x;
+    const int32_t    *tids;
+    int               n_tids;
+    float             init_min;
+    q4_top_ent_t      top[MAX_CPU_THREADS][Q4_CSV_TOPK];
+} csv_wave_ctx_t;
+
+static void csv_wave_worker(int tid, int nt, void *vctx) {
+    csv_wave_ctx_t *c = (csv_wave_ctx_t *)vctx;
+    q4_top_ent_t *arr = c->top[tid];
+    for (int k = 0; k < Q4_CSV_TOPK; k++) { arr[k].id = -1; arr[k].val = -1e30f; }
+    float th = c->init_min;
+    int mi = 0;
+    int filled = 0;
+    const int i0 = (c->n_tids * tid) / nt;
+    const int i1 = (c->n_tids * (tid + 1)) / nt;
+    for (int i = i0; i < i1; i++) {
+        int32_t vid = c->tids[i];
+        float v = q4_csv_row_dot_vocab(c->m, vid, c->xq, c->x);
+        if (v > th) {
+            if (filled < Q4_CSV_TOPK) {
+                arr[filled].id = vid;
+                arr[filled].val = v;
+                filled++;
+                if (filled == Q4_CSV_TOPK) {
+                    mi = 0; float mv = arr[0].val;
+                    for (int k = 1; k < Q4_CSV_TOPK; k++) if (arr[k].val < mv) { mv = arr[k].val; mi = k; }
+                    if (mv > th) th = mv;
+                }
+            } else {
+                arr[mi].id = vid;
+                arr[mi].val = v;
+                mi = 0; float mv = arr[0].val;
+                for (int k = 1; k < Q4_CSV_TOPK; k++) if (arr[k].val < mv) { mv = arr[k].val; mi = k; }
+                if (mv > th) th = mv;
+            }
+        }
+    }
+}
+
+static void run_lm_head_csv_batch(q4_model_t *m, const float *x_all, int B, q4_top_ent_t out_top[][Q4_LM_TOPK]) {
+    double t0 = now_s();
+    const int C = m->csv.n_clusters;
+    const int D = m->csv.dim;
+    xq_cpu_t xqs[6];
+    float h_norm[6];
+    for (int b = 0; b < B; b++) {
+        const float *hb = x_all + (size_t)b * (size_t)D;
+#if defined(Q4_HAS_ARM_DOT)
+        quantize_x_cpu(hb, D, 64, &xqs[b]);
+#endif
+        double s2 = 0.0;
+        for (int d = 0; d < D; d++) s2 += (double)hb[d] * (double)hb[d];
+        h_norm[b] = (float)sqrt(s2);
+    }
+
+    q4_csv_cbound_t *bounds = (q4_csv_cbound_t *)malloc((size_t)B * (size_t)C * sizeof(q4_csv_cbound_t));
+    int32_t *wave_tids = (int32_t *)malloc((size_t)m->csv.vocab_n * sizeof(int32_t));
+    csv_cent_ctx_t cctx = { &m->csv, x_all, h_norm, B, bounds };
+    cpu_pool_run(&m->pool, csv_cent_worker, &cctx);
+
+    for (int b = 0; b < B; b++) {
+        q4_csv_cbound_t *bb = bounds + (size_t)b * (size_t)C;
+        qsort(bb, (size_t)C, sizeof(q4_csv_cbound_t), q4_csv_cmp_bound_desc);
+
+        q4_top_ent_t top[Q4_CSV_TOPK];
+        for (int k = 0; k < Q4_CSV_TOPK; k++) { top[k].id = -1; top[k].val = -1e30f; }
+        int filled = 0, mi = 0;
+        float th = -1e30f;
+        uint64_t eval_b = 0;
+
+        int ci = 0;
+        while (ci < C) {
+            if (filled == Q4_CSV_TOPK && bb[ci].upper_bound < th) break;
+            int max_wave_c = (filled < Q4_CSV_TOPK) ? 8 : 32;
+            int n_wt = 0;
+            int wc = 0;
+            while (ci < C && wc < max_wave_c) {
+                if (filled == Q4_CSV_TOPK && bb[ci].upper_bound < th) break;
+                int cid = bb[ci].cluster_id;
+                uint32_t s0 = m->csv.offsets[cid], s1 = m->csv.offsets[cid + 1];
+                for (uint32_t p = s0; p < s1; p++) wave_tids[n_wt++] = (int32_t)m->csv.token_ids[p];
+                ci++;
+                wc++;
+                if (n_wt >= 4096) break;
+            }
+            if (n_wt == 0) break;
+            eval_b += (uint64_t)n_wt;
+
+            csv_wave_ctx_t wctx;
+            wctx.m        = m;
+            wctx.xq       = &xqs[b];
+            wctx.x        = x_all + (size_t)b * (size_t)D;
+            wctx.tids     = wave_tids;
+            wctx.n_tids   = n_wt;
+            wctx.init_min = (filled == Q4_CSV_TOPK) ? th : -1e30f;
+            if (n_wt >= 256) cpu_pool_run(&m->pool, csv_wave_worker, &wctx);
+            else             csv_wave_worker(0, 1, &wctx);
+
+            int nt_used = (n_wt >= 256) ? m->pool.nt : 1;
+            for (int t = 0; t < nt_used; t++) {
+                for (int k = 0; k < Q4_CSV_TOPK; k++) {
+                    int32_t vid = wctx.top[t][k].id;
+                    float v = wctx.top[t][k].val;
+                    if (vid < 0) continue;
+                    if (filled < Q4_CSV_TOPK) {
+                        top[filled].id = vid; top[filled].val = v; filled++;
+                        if (filled == Q4_CSV_TOPK) {
+                            mi = 0; th = top[0].val;
+                            for (int j = 1; j < Q4_CSV_TOPK; j++) if (top[j].val < th) { th = top[j].val; mi = j; }
+                        }
+                    } else if (v > th) {
+                        top[mi].id = vid; top[mi].val = v;
+                        mi = 0; th = top[0].val;
+                        for (int j = 1; j < Q4_CSV_TOPK; j++) if (top[j].val < th) { th = top[j].val; mi = j; }
+                    }
+                }
+            }
+        }
+        cpu_top48_sort_desc(top, filled);
+        for (int k = 0; k < filled; k++) out_top[b][k] = top[k];
+        for (int k = filled; k < Q4_LM_TOPK; k++) { out_top[b][k].id = -1; out_top[b][k].val = -1e30f; }
+        m->csv_eval_rows += eval_b;
+        m->csv_calls++;
+    }
+    free(wave_tids);
+    free(bounds);
+    m->csv_time_s += now_s() - t0;
+}
+
+static void q4_csv_verify_batch(q4_model_t *m, int B, const q4_top_ent_t csv_top[][Q4_LM_TOPK]) {
+    for (int b = 0; b < B; b++) {
+        m->csv_verify_toks++;
+        const q4_top_ent_t *ref = m->last_top48[b];
+        const q4_top_ent_t *got = csv_top[b];
+        float cut20 = ref[Q4_CSV_TOPK - 1].val;
+        float cut21 = ref[Q4_CSV_TOPK].val;
+        for (int k = 0; k < Q4_CSV_TOPK; k++) {
+            int32_t rid = ref[k].id;
+            float rval = ref[k].val;
+            int found = -1;
+            for (int j = 0; j < Q4_CSV_TOPK; j++) {
+                if (got[j].id == rid) { found = j; break; }
+            }
+            if (found >= 0) {
+                float d = fabsf(rval - got[found].val);
+                if (d > m->csv_max_diff) m->csv_max_diff = d;
+            } else {
+                if (fabsf(rval - cut21) > 2e-3f && fabsf(cut20 - cut21) > 2e-3f) {
+                    m->csv_verify_mismatches++;
+                    if (m->csv_verify_mismatches <= 10) {
+                        fprintf(stderr, "[CSV-VERIFY MISMATCH] tok=%llu b=%d rank=%d ref=(%d,%.5f) got[rank]=(%d,%.5f) cut20=%.5f cut21=%.5f\n",
+                                (unsigned long long)m->csv_verify_toks, b, k, rid, rval, got[k].id, got[k].val, cut20, cut21);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void run_lm_head_dispatch(q4_model_t *m, const float *x_all, int B, float *logits_all) {
+#ifdef Q4_HAS_HEXAGON_NPU
+    if (m->csv_verify && m->csv_enabled && m->npu.enabled && m->dense.lm_head_npu_split && B <= 6) {
+        q4_top_ent_t csv_top[6][Q4_LM_TOPK];
+        run_lm_head_top48_npu(m, x_all, B);
+        run_lm_head_csv_batch(m, x_all, B, csv_top);
+        q4_csv_verify_batch(m, B, csv_top);
+        return;
+    }
+    if (m->csv_enabled && B <= 6) {
+        run_lm_head_csv_batch(m, x_all, B, m->last_top48);
+        m->has_top48 = B;
+        return;
+    }
+    if (m->npu.enabled && m->dense.lm_head_npu_split && B <= 6) {
+        run_lm_head_top48_npu(m, x_all, B);
+        return;
+    }
+#else
+    if (m->csv_enabled && B <= 6) {
+        run_lm_head_csv_batch(m, x_all, B, m->last_top48);
+        m->has_top48 = B;
         return;
     }
 #endif
     m->has_top48 = 0;
-    qmat_gemv_cpu(&m->pool, &m->lm_head, x_final, logits_out);
+    for (int b = 0; b < B; b++) {
+        qmat_gemv_cpu(&m->pool, &m->lm_head, x_all + (size_t)b * Q4_D, logits_all + (size_t)b * Q4_VOCAB);
+    }
+}
+
+static void run_lm_head(q4_model_t *m, const float *x_final, float *logits_out) {
+    run_lm_head_dispatch(m, x_final, 1, logits_out);
 }
 
 #ifdef Q4_HAS_HEXAGON_NPU
@@ -4459,6 +4883,11 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
 /* Single-layer step helper for single-token decode & commit_p1 shadow loop passes.
  * la_mode: 0 = normal stock; 1 = commit_p1 pass 0 (write S_t^(0) into lp->pre_la_S[l], save pre_la_conv);
  *          2 = commit_p1 extra pass p>=1 (read-only on custom conv_in/S_in, skip state writeback). */
+static FILE *g_router_trace_fp = NULL;
+static float *g_df2_tap_dst = NULL;
+static int g_df2_tap_base = 0;
+static int g_df2_tap_mode = 0;
+
 static void q4_run_layer_tok_ex(q4_model_t *m, int l, float *H, float *Hn, float *x_in,
                                 float *y_sub, float *inj, int la_mode,
                                 const float *shadow_conv, const q4_state_f16_t *shadow_S) {
@@ -4481,6 +4910,15 @@ static void q4_run_layer_tok_ex(q4_model_t *m, int l, float *H, float *Hn, float
         if (l >= 1 && g_spec_p > 0) x_proxy_prefetch_start(m, l, H, 1);
     }
     m->p_hc_s += now_s() - th0;
+    if (__builtin_expect(g_df2_tap_dst != NULL && g_df2_tap_mode == 3, 0)) {
+        int ti = -1;
+        if (l == 20) ti = 0; else if (l == 24) ti = 1; else if (l == 28) ti = 2;
+        else if (l == 32) ti = 3; else if (l == 36) ti = 4;
+        if (ti >= 0) {
+            float *dst = g_df2_tap_dst + (size_t)(g_df2_tap_base * 5 + ti) * Q4_D;
+            memcpy(dst, x_in, (size_t)Q4_D * sizeof(float));
+        }
+    }
     if (!m->layers[l].is_full_attn) {
         if (la_mode == 1) {
             memcpy(m->loop.pre_la_conv[l], m->state.la_conv[l], (size_t)3 * Q4_LA_QKV_DIM * sizeof(float));
@@ -4504,11 +4942,37 @@ static void q4_run_layer_tok_ex(q4_model_t *m, int l, float *H, float *Hn, float
     m->dense_compute_s += now_s() - td0;
 
     /* Unified B=1 MoE path: consumes x_proxy hits, folds shared_expert into NPU, LBA-sorted pure-IO + Tier-2->1 promotion! */
+    if (__builtin_expect(g_df2_tap_dst != NULL && (g_df2_tap_mode == 0 || g_df2_tap_mode == 1), 0)) {
+        int ti = -1;
+        if (l == 19) ti = 0; else if (l == 23) ti = 1; else if (l == 27) ti = 2;
+        else if (l == 31) ti = 3; else if (l == 35) ti = 4;
+        if (ti >= 0) {
+            float *dst = g_df2_tap_dst + (size_t)(g_df2_tap_base * 5 + ti) * Q4_D;
+            if (g_df2_tap_mode == 0) {
+                memcpy(dst, x_in, (size_t)Q4_D * sizeof(float));
+            } else {
+                for (int d = 0; d < Q4_D; d++) {
+                    dst[d] = 0.25f * (H[d] + H[Q4_D + d] + H[2 * Q4_D + d] + H[3 * Q4_D + d]);
+                }
+            }
+        }
+    }
     run_moe_mlp_batch(m, l, x_in, 1, y_sub);
 
     for (int s = 0; s < Q4_C; s++) {
         float w = inj[s];
         for (int d = 0; d < Q4_D; d++) H[s * Q4_D + d] += w * y_sub[d];
+    }
+    if (__builtin_expect(g_df2_tap_dst != NULL && g_df2_tap_mode == 2, 0)) {
+        int ti = -1;
+        if (l == 19) ti = 0; else if (l == 23) ti = 1; else if (l == 27) ti = 2;
+        else if (l == 31) ti = 3; else if (l == 35) ti = 4;
+        if (ti >= 0) {
+            float *dst = g_df2_tap_dst + (size_t)(g_df2_tap_base * 5 + ti) * Q4_D;
+            for (int d = 0; d < Q4_D; d++) {
+                dst[d] = 0.25f * (H[d] + H[Q4_D + d] + H[2 * Q4_D + d] + H[3 * Q4_D + d]);
+            }
+        }
     }
 }
 
@@ -4653,6 +5117,8 @@ static int32_t argmax_f(const float *v, int n, float *best_val) {
 #include "qwen4_batch.h"
 #include "qwen4_vision.h"
 #include "qwen4_mtp.h"
+#define QWEN4_ENGINE_BUILD
+#include "qwen4_dflash2.h"
 #include "qwen4_serve.h"
 
 #ifndef HEXA_JNI_LIB
@@ -4683,6 +5149,11 @@ int main(int argc, char **argv) {
     int needle_bench = 0;
     int needle_pos = 128;
     int mtp_k = 0;
+    int use_dflash2 = 0;
+    int use_csv_decode = 0, use_csv_verify = 0;
+    int verify_m = 3;
+    int df2_tap_mode = 0;
+    const char *parity_dump_path = NULL;
     int npu_hc = 1;
     int npu_gemm_out = 1;
     float mtp_margin = 0.40f;
@@ -4706,6 +5177,7 @@ int main(int argc, char **argv) {
             snprintf(g_shared_model_dir, sizeof(g_shared_model_dir), "%s", argv[++i]);
         }
         else if (strcmp(argv[i], "--dense") == 0 && i + 1 < argc) dense_name = argv[++i];
+        else if (strcmp(argv[i], "--experts") == 0 && i + 1 < argc) { g_experts_name = argv[++i]; g_experts_explicit = 1; }
         else if (strcmp(argv[i], "--embed") == 0 && i + 1 < argc) g_embed_name = argv[++i];
         else if (strcmp(argv[i], "--engram") == 0 && i + 1 < argc) g_engram_name = argv[++i];
         else if (strcmp(argv[i], "--prewarm") == 0) g_ec_prewarm = 1;
@@ -4751,6 +5223,21 @@ int main(int argc, char **argv) {
             if (g_moe_active_k > Q4_TOP_K) g_moe_active_k = Q4_TOP_K;
         }
         else if (strcmp(argv[i], "--eq4") == 0) g_moe_eq4 = 1;
+        else if (strcmp(argv[i], "--router-trace") == 0 && i + 1 < argc) {
+            if (g_router_trace_fp) fclose(g_router_trace_fp);
+            g_router_trace_fp = fopen(argv[++i], "wb");
+        }
+        else if (strcmp(argv[i], "--dflash2") == 0) { use_dflash2 = 1; mtp_k = 0; }
+        else if (strcmp(argv[i], "--no-dflash2") == 0) { use_dflash2 = -1; }
+        else if (strcmp(argv[i], "--verify-m") == 0 && i + 1 < argc) {
+            verify_m = atoi(argv[++i]);
+            if (verify_m < 2) verify_m = 2;
+            if (verify_m > 6) verify_m = 6;
+        }
+        else if (strcmp(argv[i], "--dflash2-tap-mode") == 0 && i + 1 < argc) df2_tap_mode = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--parity-dump") == 0 && i + 1 < argc) parity_dump_path = argv[++i];
+        else if (strcmp(argv[i], "--csv-decode") == 0) use_csv_decode = 1;
+        else if (strcmp(argv[i], "--csv-verify") == 0) { use_csv_decode = 1; use_csv_verify = 1; }
         else if (strcmp(argv[i], "--verify-q6s") == 0) verify_q6s = 1;
         else if (strcmp(argv[i], "--npu") == 0) use_npu = 1;
         else if (strcmp(argv[i], "--npu-moe-only") == 0) { use_npu = 1; npu_moe_only = 1; }
@@ -4876,7 +5363,9 @@ int main(int argc, char **argv) {
     }
 
     if (serve_port > 0) {
-        return run_http_server(serve_port, dir, dense_name, nthreads, cache_mb, max_seq, use_npu, npu_moe_only);
+        int srv_df2 = (use_dflash2 == -1) ? 0 : 1;
+        return run_http_server_cfg(serve_port, dir, dense_name, dir, nthreads, cache_mb, max_seq,
+                                   use_npu, npu_moe_only, 0, t2_mb, verify_m, srv_df2, npu_hc, npu_gemm_out);
     }
 
     q4_model_t m;
@@ -4910,9 +5399,9 @@ int main(int argc, char **argv) {
                 lp_file, loop_mode_str ? loop_mode_str : "auto",
                 m.loop.prompt_tail_w, m.loop.tau_p1, m.loop.tau_p2, m.loop.loop_cd_omega);
     }
-    fprintf(stderr, "Loaded Qwen4-35B-A3B-OBLITERATED in %.2fs (threads=%d, expert_cache=%d slots [%.0f MB], npu=%d)\n",
+    fprintf(stderr, "Loaded Qwen4-35B-A3B-OBLITERATED in %.2fs (threads=%d, expert_cache=%d slots [%.0f MB], npu=%d, exl3=%d)\n",
             now_s() - tl0, nthreads, m.experts.n_slots,
-            (m.experts.n_slots * (double)Q4_EXPERT_STRIDE) / (1024.0 * 1024.0), use_npu);
+            (m.experts.n_slots * (double)m.experts.expert_stride) / (1024.0 * 1024.0), use_npu, m.experts.is_exl3);
 
     float *vis_emb = NULL;
     q4_vis_inject_t vis_inj;
@@ -4998,7 +5487,17 @@ int main(int argc, char **argv) {
 
     q4_mtp_t mtp;
     memset(&mtp, 0, sizeof(mtp));
-    if (mtp_k > 0) {
+    q4_dflash2_t df2;
+    memset(&df2, 0, sizeof(df2));
+    if (use_dflash2) {
+        if (q4_dflash2_load(&df2, &m, dir, verify_m) != 0) {
+            fprintf(stderr, "WARN: --dflash2 requested but qwen4_dflash2.bin failed to load from %s\n", dir);
+            use_dflash2 = 0;
+        } else {
+            df2.tap_mode = df2_tap_mode;
+            g_df2_tap_mode = df2_tap_mode;
+        }
+    } else if (mtp_k > 0) {
         if (q4_mtp_load(&mtp, &m, dir, 434, mtp_k) != 0) {
             fprintf(stderr, "WARN: --mtp requested but qwen4_mtp_*.bin not found in %s\n", dir);
             mtp_k = 0;
@@ -5009,6 +5508,18 @@ int main(int argc, char **argv) {
             mtp.user_thr_override = mtp_thr_user;
         }
     }
+    if (use_csv_decode) {
+        char cpath[512];
+        snprintf(cpath, sizeof(cpath), "%s/qwen4_csv_centroids.bin", dir);
+        if (q4_csv_load(&m.csv, cpath) != 0) {
+            fprintf(stderr, "WARN: --csv-decode requested but failed to load %s\n", cpath);
+        } else {
+            m.csv_enabled = 1;
+            m.csv_verify = use_csv_verify;
+            fprintf(stderr, "[CSV-DECODE] Loaded %s (V=%d, D=%d, C=%d, eps=%.5f, verify=%d)\n",
+                    cpath, m.csv.vocab_n, m.csv.dim, m.csv.n_clusters, m.csv.eps_acc, m.csv_verify);
+        }
+    }
     expert_cache_attach_tier2(&m.experts, t2_mb, 750);
     if (g_ec_prewarm) {
         char hpath[512];
@@ -5016,19 +5527,46 @@ int main(int argc, char **argv) {
         ec_prewarm_tier1_path(&m.experts, &m.pool, hpath, 100);
     }
 
-    float *logits = (float *)malloc((size_t)(mtp_k > 0 ? (mtp_k + 1) : 1) * Q4_VOCAB * sizeof(float));
+    int logits_batch = 1;
+    if (use_dflash2 && df2.enabled) logits_batch = verify_m;
+    else if (mtp_k > 0) logits_batch = mtp_k + 1;
+    float *logits = (float *)malloc((size_t)logits_batch * Q4_VOCAB * sizeof(float));
     int n_tail = (n_ids < Q4_MTP_TAIL_SEED) ? n_ids : Q4_MTP_TAIL_SEED;
     int tail_start = n_ids - n_tail;
     float *tail_H = (mtp_k > 0) ? (float *)malloc((size_t)n_tail * Q4_CD * sizeof(float)) : NULL;
 
     double tp0 = now_s();
-    q4_prefill_chunked_vis_ex(&m, ids, n_ids, vis_inj.emb ? &vis_inj : NULL, logits, tail_H, n_tail, NULL, NULL, NULL);
+    float *df2_prefill_taps = NULL;
+    if (use_dflash2 && df2.enabled) {
+        /* Capture prompt taps via unified batched prefill (exact same prefill path as M=1 & MTP!) */
+        df2_prefill_taps = (float *)calloc((size_t)n_ids * Q4_DFLASH2_N_TAPS * Q4_DFLASH2_HIDDEN, sizeof(float));
+        if (df2_prefill_taps && n_ids <= 256) {
+            g_df2_tap_dst = df2_prefill_taps;
+            g_df2_tap_base = 0;
+            q4_prefill_chunked_vis_ex(&m, ids, n_ids, vis_inj.emb ? &vis_inj : NULL, logits, tail_H, n_tail, NULL, NULL, NULL);
+            g_df2_tap_dst = NULL;
+        } else {
+            free(df2_prefill_taps); df2_prefill_taps = NULL;
+            q4_prefill_chunked_vis_ex(&m, ids, n_ids, vis_inj.emb ? &vis_inj : NULL, logits, tail_H, n_tail, NULL, NULL, NULL);
+        }
+    } else {
+        q4_prefill_chunked_vis_ex(&m, ids, n_ids, vis_inj.emb ? &vis_inj : NULL, logits, tail_H, n_tail, NULL, NULL, NULL);
+    }
     double tp_dt = now_s() - tp0;
 
     float best_v = 0;
     int32_t next_tok = q4_model_argmax(&m, 0, logits, &best_v);
     fprintf(stderr, "Prefill %d tok in %.2fs (%.2f tok/s) | first_tok=%d (logit=%.4f)\n",
             n_ids, tp_dt, n_ids / tp_dt, next_tok, best_v);
+
+    if (use_dflash2 && df2.enabled && df2_prefill_taps) {
+        double ts0 = now_s();
+        q4_dflash2_ingest_ctx(&df2, &m, df2_prefill_taps, n_ids, 0);
+        fprintf(stderr, "[DFLASH2] Seeded %d prompt tok into sliding KV in %.1f ms (tap_mode=%d)\n",
+                n_ids, (now_s() - ts0) * 1000.0, df2.tap_mode);
+        free(df2_prefill_taps);
+        df2_prefill_taps = NULL;
+    }
 
     if (mtp_k > 0 && mtp.enabled) {
         double ts0 = now_s();
@@ -5050,6 +5588,9 @@ int main(int argc, char **argv) {
 
     m.experts.hits = m.experts.misses = 0;
     m.experts.io_time_s = m.ple_io_s = m.moe_compute_s = m.dense_compute_s = m.lm_head_s = 0.0;
+    m.csv_calls = m.csv_eval_rows = m.csv_verify_toks = m.csv_verify_mismatches = 0;
+    m.csv_time_s = 0.0;
+    m.csv_max_diff = 0.0f;
     m.p_hc_s = m.p_la_proj_s = m.p_la_state_s = m.p_fa_proj_s = m.p_fa_attn_s = 0.0;
     m.p_router_s = m.p_sh_exp_s = m.p_moe_npu_s = m.p_ple_comp_s = 0.0;
     m.p_moe_io_wait_s = m.p_moe_t2_comp_s = 0.0;
@@ -5059,10 +5600,147 @@ int main(int argc, char **argv) {
 
     double td0 = now_s();
     int generated = 1;
-    int32_t gen_ids[512];
+    int32_t gen_ids[2048];
     gen_ids[0] = next_tok;
 
-    if (mtp_k > 0 && mtp.enabled) {
+    FILE *pfp = NULL;
+    int parity_pos = 0;
+    float *H_parity = NULL;
+    if (parity_dump_path) {
+        pfp = fopen(parity_dump_path, "wb");
+        if (pfp) {
+            uint32_t pmagic = 0x50415232u; /* "PAR2" */
+            int32_t phdim = Q4_CD;
+            int32_t ptopk = Q4_LM_TOPK;
+            int32_t pfull = (use_dflash2 || mtp_k == 0) ? 64 : 0;
+            fwrite(&pmagic, 4, 1, pfp);
+            fwrite(&phdim, 4, 1, pfp);
+            fwrite(&ptopk, 4, 1, pfp);
+            fwrite(&pfull, 4, 1, pfp);
+            H_parity = (float *)malloc((size_t)logits_batch * Q4_CD * sizeof(float));
+        }
+    }
+
+    if (use_dflash2 && df2.enabled) {
+        float *draft_logits = (float *)malloc((size_t)Q4_VOCAB * sizeof(float));
+        int32_t tok_buf[Q4_DFLASH2_MAX_M];
+        int32_t draft_toks[Q4_DFLASH2_MAX_M];
+        while (generated < n_gen) {
+            if (next_tok == Q4_TOK_EOS || next_tok == Q4_TOK_IM_END) break;
+            int cur_m = verify_m;
+            if (generated + cur_m > n_gen) cur_m = n_gen - generated + 1;
+            if (cur_m < 2) cur_m = 2;
+
+            double tdr0 = now_s();
+            int n_draft = q4_dflash2_draft_block(&df2, &m, next_tok, cur_m, draft_logits, draft_toks);
+            df2.draft_time_s += now_s() - tdr0;
+
+            tok_buf[0] = next_tok;
+            for (int k = 0; k < n_draft; k++) tok_buf[k + 1] = draft_toks[k];
+            int B = n_draft + 1;
+
+            int base_pos = m.state.pos;
+            int base_kv_pos = df2.kv_pos;
+            g_df2_tap_dst = df2.tap_buf;
+            g_df2_tap_base = 0;
+            double tv0 = now_s();
+            q4_forward_batch(&m, tok_buf, B, logits, 1, (pfp && parity_pos < 64) ? H_parity : NULL, &df2.snaps);
+            df2.verify_time_s += now_s() - tv0;
+            g_df2_tap_dst = NULL;
+
+            int n_acc = 0;
+            int32_t bonus_tok = -1;
+            int stopped = 0;
+            for (int b = 0; b < B; b++) {
+                float *lb = logits + (size_t)b * Q4_VOCAB;
+                int32_t tgt_tok = q4_model_argmax(&m, b, lb, NULL);
+                if (pfp && parity_pos < 2048) {
+                    fwrite(&tgt_tok, 4, 1, pfp);
+                    if (parity_pos < 64) {
+                        fwrite(H_parity + (size_t)b * Q4_CD, sizeof(float), Q4_CD, pfp);
+                        if (m.has_top48 > b) {
+                            for (int k = 0; k < Q4_LM_TOPK; k++) {
+                                int32_t tid = m.last_top48[b][k].id;
+                                float tval = m.last_top48[b][k].val;
+                                fwrite(&tid, 4, 1, pfp);
+                                fwrite(&tval, 4, 1, pfp);
+                            }
+                        } else {
+                            int32_t tids[Q4_LM_TOPK];
+                            float tvals[Q4_LM_TOPK];
+                            int cnt = 0, mi = 0;
+                            float mv = 1e30f;
+                            for (int v = 0; v < Q4_VOCAB; v++) {
+                                float val = lb[v];
+                                if (cnt < Q4_LM_TOPK) {
+                                    tids[cnt] = v; tvals[cnt] = val; cnt++;
+                                    if (cnt == Q4_LM_TOPK) {
+                                        mi = 0; mv = tvals[0];
+                                        for (int k = 1; k < Q4_LM_TOPK; k++) if (tvals[k] < mv) { mv = tvals[k]; mi = k; }
+                                    }
+                                } else if (val > mv) {
+                                    tids[mi] = v; tvals[mi] = val;
+                                    mi = 0; mv = tvals[0];
+                                    for (int k = 1; k < Q4_LM_TOPK; k++) if (tvals[k] < mv) { mv = tvals[k]; mi = k; }
+                                }
+                            }
+                            for (int k = 0; k < Q4_LM_TOPK; k++) {
+                                fwrite(&tids[k], 4, 1, pfp);
+                                fwrite(&tvals[k], 4, 1, pfp);
+                            }
+                        }
+                    }
+                    parity_pos++;
+                }
+                if (b < n_draft) {
+                    if (tgt_tok == draft_toks[b]) {
+                        n_acc++;
+                    } else {
+                        bonus_tok = tgt_tok;
+                        break;
+                    }
+                } else {
+                    bonus_tok = tgt_tok;
+                }
+            }
+
+            /* 4-State Atomic Commit / Rollback (GDN + conv1d/PLE + QSA indexer + DFlash2 KV) */
+            int n_commit = (n_acc == n_draft) ? B : (n_acc + 1);
+            if (n_commit < B) {
+                q4_mtp_restore_snap(&m.state, m.layers, &m.pool, &df2.snaps, n_commit - 1, base_pos + n_commit);
+            }
+            /* Ingest the accepted tokens' tapped target hidden states into DFlash2 sliding KV */
+            q4_dflash2_ingest_ctx(&df2, &m, df2.tap_buf, n_commit, base_kv_pos);
+
+            df2.rounds++;
+            df2.total_drafts += (uint64_t)n_draft;
+            df2.total_accepted += (uint64_t)n_acc;
+
+            /* Emit accepted draft tokens + bonus token */
+            for (int i = 0; i < n_acc && generated < n_gen; i++) {
+                int32_t tk = draft_toks[i];
+                if (generated < 2048) gen_ids[generated] = tk;
+                generated++;
+                if (tk == Q4_TOK_EOS || tk == Q4_TOK_IM_END) { stopped = 1; break; }
+                bs = q4_tok_decode(&m.tok, tk, &blen);
+                fwrite(bs, 1, blen, stdout);
+                fflush(stdout);
+            }
+            if (!stopped && generated < n_gen) {
+                next_tok = bonus_tok;
+                if (generated < 2048) gen_ids[generated] = next_tok;
+                generated++;
+                if (next_tok == Q4_TOK_EOS || next_tok == Q4_TOK_IM_END) { stopped = 1; }
+                else {
+                    bs = q4_tok_decode(&m.tok, next_tok, &blen);
+                    fwrite(bs, 1, blen, stdout);
+                    fflush(stdout);
+                }
+            }
+            if (stopped) break;
+        }
+        free(draft_logits);
+    } else if (mtp_k > 0 && mtp.enabled) {
         float *verify_H = (float *)malloc((size_t)(mtp_k + 1) * Q4_CD * sizeof(float));
         int32_t emitted[Q4_MTP_MAX_SNAPS + 1];
         while (generated < n_gen) {
@@ -5071,7 +5749,12 @@ int main(int argc, char **argv) {
             int stopped = 0;
             for (int i = 0; i < n_new && generated < n_gen; i++) {
                 int32_t tk = emitted[i];
-                gen_ids[generated++] = tk;
+                if (generated < 2048) gen_ids[generated] = tk;
+                if (pfp && parity_pos < 2048) {
+                    fwrite(&tk, 4, 1, pfp);
+                    parity_pos++;
+                }
+                generated++;
                 if (tk == Q4_TOK_EOS || tk == Q4_TOK_IM_END) { stopped = 1; break; }
                 bs = q4_tok_decode(&m.tok, tk, &blen);
                 fwrite(bs, 1, blen, stdout);
@@ -5083,15 +5766,56 @@ int main(int argc, char **argv) {
     } else {
         for (int step = 1; step < n_gen; step++) {
             if (next_tok == Q4_TOK_EOS || next_tok == Q4_TOK_IM_END) break;
-            q4_forward_token(&m, next_tok, logits, 0);
+            q4_forward_token_h(&m, next_tok, logits, (pfp && parity_pos < 64) ? H_parity : NULL, 0);
             next_tok = q4_model_argmax(&m, 0, logits, &best_v);
-            gen_ids[generated++] = next_tok;
+            if (pfp && parity_pos < 2048) {
+                fwrite(&next_tok, 4, 1, pfp);
+                if (parity_pos < 64) {
+                    fwrite(H_parity, sizeof(float), Q4_CD, pfp);
+                    if (m.has_top48 > 0) {
+                        for (int k = 0; k < Q4_LM_TOPK; k++) {
+                            int32_t tid = m.last_top48[0][k].id;
+                            float tval = m.last_top48[0][k].val;
+                            fwrite(&tid, 4, 1, pfp);
+                            fwrite(&tval, 4, 1, pfp);
+                        }
+                    } else {
+                        int32_t tids[Q4_LM_TOPK];
+                        float tvals[Q4_LM_TOPK];
+                        int cnt = 0, mi = 0;
+                        float mv = 1e30f;
+                        for (int v = 0; v < Q4_VOCAB; v++) {
+                            float val = logits[v];
+                            if (cnt < Q4_LM_TOPK) {
+                                tids[cnt] = v; tvals[cnt] = val; cnt++;
+                                if (cnt == Q4_LM_TOPK) {
+                                    mi = 0; mv = tvals[0];
+                                    for (int k = 1; k < Q4_LM_TOPK; k++) if (tvals[k] < mv) { mv = tvals[k]; mi = k; }
+                                }
+                            } else if (val > mv) {
+                                tids[mi] = v; tvals[mi] = val;
+                                mi = 0; mv = tvals[0];
+                                for (int k = 1; k < Q4_LM_TOPK; k++) if (tvals[k] < mv) { mv = tvals[k]; mi = k; }
+                            }
+                        }
+                        for (int k = 0; k < Q4_LM_TOPK; k++) {
+                            fwrite(&tids[k], 4, 1, pfp);
+                            fwrite(&tvals[k], 4, 1, pfp);
+                        }
+                    }
+                }
+                parity_pos++;
+            }
+            if (generated < 2048) gen_ids[generated] = next_tok;
+            generated++;
             if (next_tok == Q4_TOK_EOS || next_tok == Q4_TOK_IM_END) break;
             bs = q4_tok_decode(&m.tok, next_tok, &blen);
             fwrite(bs, 1, blen, stdout);
             fflush(stdout);
         }
     }
+    if (pfp) { fclose(pfp); pfp = NULL; }
+    free(H_parity);
     double td_dt = now_s() - td0;
     printf("\n");
 
@@ -5099,6 +5823,15 @@ int main(int argc, char **argv) {
     uint64_t tot_exp = m.experts.hits + m.experts.misses;
     fprintf(stderr, "\n=== STATS (%d decode tokens) ===\n", dec_steps);
     fprintf(stderr, "  Decode speed : %.2f tok/s (%.0f ms/tok)\n", dec_steps / td_dt, (td_dt * 1000.0) / dec_steps);
+    if (use_dflash2 && df2.rounds > 0) {
+        fprintf(stderr, "  DFlash2 stats: M=%d tap=%d rounds=%llu accept=%llu/%llu (%.1f%%, AL=%.2f tok/r) | draft=%.1fms/r verify=%.1fms/r\n",
+                verify_m, df2.tap_mode, (unsigned long long)df2.rounds,
+                (unsigned long long)df2.total_accepted, (unsigned long long)df2.total_drafts,
+                df2.total_drafts ? (100.0 * df2.total_accepted / df2.total_drafts) : 0.0,
+                (double)(df2.total_accepted + df2.rounds) / (double)df2.rounds,
+                df2.draft_time_s * 1000.0 / (double)df2.rounds,
+                df2.verify_time_s * 1000.0 / (double)df2.rounds);
+    }
     if (mtp_k > 0 && (mtp.rounds > 0 || mtp.skipped_rounds > 0)) {
         uint64_t tot_r = mtp.rounds + mtp.skipped_rounds;
         fprintf(stderr, "  MTP stats    : K=%d rounds=%llu skip=%llu accept=%llu/%llu (%.1f%%, avg %.2f tok/r) | draft=%.1fms/r verify=%.1fms/r\n",
@@ -5120,6 +5853,20 @@ int main(int argc, char **argv) {
             m.p_sh_exp_s * 1000.0 / dec_steps, m.p_moe_npu_s * 1000.0 / dec_steps,
             m.p_moe_io_wait_s * 1000.0 / dec_steps, m.p_moe_t2_comp_s * 1000.0 / dec_steps,
             m.p_ple_comp_s * 1000.0 / dec_steps);
+    if (m.csv_enabled && m.csv_calls > 0) {
+        double avg_eval = (double)m.csv_eval_rows / (double)m.csv_calls;
+        double pruned = 100.0 * (1.0 - avg_eval / (double)m.csv.vocab_n);
+        fprintf(stderr, "  CSV-Decode   : calls=%llu avg_eval=%.0f/%d (pruned=%.1f%%) | csv_time=%.2f ms/tok",
+                (unsigned long long)m.csv_calls, avg_eval, m.csv.vocab_n, pruned,
+                m.csv_time_s * 1000.0 / dec_steps);
+        if (m.csv_verify) {
+            fprintf(stderr, " | verify_toks=%llu mismatches=%llu max_diff=%.6f",
+                    (unsigned long long)m.csv_verify_toks,
+                    (unsigned long long)m.csv_verify_mismatches,
+                    m.csv_max_diff);
+        }
+        fprintf(stderr, "\n");
+    }
     if (m.spec_launched > 0) {
         fprintf(stderr, "  Spec prefetch: %llu/%llu hits (%.1f%% precision)\n",
                 (unsigned long long)m.spec_hits, (unsigned long long)m.spec_launched,
@@ -5146,7 +5893,9 @@ int main(int argc, char **argv) {
         snprintf(hpath, sizeof(hpath), "%s/qwen4_hot_experts.bin", dir);
         ec_save_hot_experts_path(&m.experts, hpath, 64);
     }
+    q4_csv_free(&m.csv);
     free(logits);
+    q4_dflash2_free(&df2);
     q4_mtp_free(&mtp);
     expert_cache_shrink_tier2(&m.experts, 0);
     free(m.experts.key_hits);
@@ -5156,6 +5905,7 @@ int main(int argc, char **argv) {
     npu_shutdown(&m.npu);
 #endif
     cpu_pool_destroy(&m.pool);
-    return 0;
+    if (g_router_trace_fp) { fclose(g_router_trace_fp); g_router_trace_fp = NULL; }
+    return (m.csv_verify && m.csv_verify_mismatches > 0) ? 2 : 0;
 }
 #endif /* !HEXA_JNI_LIB */

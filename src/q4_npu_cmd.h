@@ -28,8 +28,14 @@ enum q4_npu_op {
     Q4_OP_Q4_GEMM_LARGE     = 13, /* F2b-1: Large-batch VTCM Q4 g64 GEMM (B=1..64, K=256/512/2048+, 1x DDR weight read!) */
     Q4_OP_MOE_Q4_MACRO      = 14, /* F3-2/F4-1: Large-batch VTCM Fused Single-Expert MoE (B=1..64, Gate+Up+SwiGLU+Down!) */
     Q4_OP_HC_COLLAPSE_LARGE = 15, /* F4-2: Large-batch VTCM Fused mHC (B=1..64, down+silu+up+collapse, 0 mv_all DMA!) */
+    Q4_OP_MOE_EXL3_BATCH    = 16, /* Phase 3 Profile A-3b: Batched EXL3-MCG3 3.00b Tier-1 HIT MoE (B=1..6) */
+    Q4_OP_MOE_Q3_BATCH      = 17, /* Linear Planar Q3_g64 MSE Tier-1 HIT MoE (B=1..6), optional Q4 sh_exp via Q4_MOE_EXP_IS_Q4 */
     Q4_OP_STOP              = 99
 };
+
+#define Q4_EXL3_SLAB_BYTES 1196032u
+#define Q4_Q3_SLAB_BYTES   1376256u
+#define Q4_MOE_EXP_IS_Q4   (1u << 31) /* In Q4_OP_MOE_Q3_BATCH, marks an entry (e.g. shared_expert) as Q4_g64 */
 
 #define Q4_GEMM_L_MAX_B 64
 
@@ -61,7 +67,7 @@ typedef struct {
 
 #define Q4_MOE_MAX_EXP         9
 #define Q4_MOE_BATCH_MAX_EXP   32
-#define Q4_MOE_BATCH_MAX_PAIRS 36
+#define Q4_MOE_BATCH_MAX_PAIRS 54
 
 typedef struct {
     uint32_t op;         /* Q4_OP_MOE_Q4 */
@@ -89,7 +95,7 @@ typedef struct {
 typedef struct {
     uint32_t exp_va;     /* 32-bit DSP VA of unique Tier-1 expert (1,769,472 bytes) */
     uint32_t tok_mask;   /* bitmask of tokens b in 0..B-1 routing to this expert */
-    float    w[4];       /* routing weights per token b */
+    float    w[6];       /* routing weights per token b */
 } q4_moe_batch_exp_t;
 
 typedef struct {

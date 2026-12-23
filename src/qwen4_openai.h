@@ -603,6 +603,7 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     } else {
         q4_state_reset(&m->state, m->layers);
         q4_mtp_reset(&g_srv.mtp);
+        q4_dflash2_reset(&g_srv.df2);
         g_srv.oai_n_ids = 0;
         cached_tokens = 0;
     }
@@ -650,17 +651,31 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     }
 
     int prefill_start_pos = m->state.pos;
-    int use_mtp = (g_srv.mtp_wanted && g_srv.mtp.enabled);
+    int use_df2 = (g_srv.df2_wanted && g_srv.df2.enabled);
+    int use_mtp = (!use_df2 && g_srv.mtp_wanted && g_srv.mtp.enabled);
     int mtp_contiguous = (use_mtp && g_srv.mtp.pos == prefill_start_pos && prefill_n <= Q4_MTP_TAIL_SEED);
     int n_tail = (prefill_n < Q4_MTP_TAIL_SEED) ? prefill_n : Q4_MTP_TAIL_SEED;
     int tail_start = prefill_n - n_tail;
 
     double tpf0 = now_s();
+    float *df2_prefill_taps = NULL;
+    int df2_base_pos = g_srv.df2.kv_pos;
+    if (use_df2 && prefill_n <= Q4_MAX_BATCH) {
+        df2_prefill_taps = (float *)calloc((size_t)prefill_n * Q4_DFLASH2_N_TAPS * Q4_DFLASH2_HIDDEN, sizeof(float));
+        if (df2_prefill_taps) { g_df2_tap_dst = df2_prefill_taps; g_df2_tap_base = 0; }
+    } else if (use_df2) {
+        q4_dflash2_reset(&g_srv.df2);
+    }
     float *all_H = use_mtp ? (float *)malloc((size_t)n_tail * Q4_CD * sizeof(float)) : NULL;
     if (!all_H) use_mtp = 0;
     q4_prefill_chunked_vis_multi_ex(m, prefill_ids, prefill_n, NULL, 0,
                                     g_srv.logits, all_H, n_tail,
                                     &g_srv.abort_gen, NULL, NULL);
+    if (df2_prefill_taps) {
+        g_df2_tap_dst = NULL;
+        q4_dflash2_ingest_ctx(&g_srv.df2, m, df2_prefill_taps, prefill_n, df2_base_pos);
+        free(df2_prefill_taps);
+    }
     double prefill_ms = (now_s() - tpf0) * 1000.0;
 
     HEXA_LOG("[OPENAI] /v1/chat/completions prompt=%d cached=%d prefill=%d (%.1f ms) stream=%d tools=%d think=%d temp=%.2f",
@@ -774,6 +789,7 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
         if (use_mtp && tok != Q4_TOK_EOS && tok != Q4_TOK_IM_END) {
             if (!mtp_contiguous) {
                 q4_mtp_reset(&g_srv.mtp);
+        q4_dflash2_reset(&g_srv.df2);
                 g_srv.mtp.pos     = prefill_start_pos + tail_start;
                 g_srv.mtp.kv_base = g_srv.mtp.pos;
                 g_srv.mtp.kv_len  = 0;
@@ -786,7 +802,89 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
 
         OAI_EMIT_TOKEN(tok);
 
-        if (use_mtp && !stop_gen && generated < max_tokens) {
+        if (use_df2 && !stop_gen && generated < max_tokens) {
+            const int use_rej = (temp > 0.01f);
+            float *draft_logits = (float *)malloc((size_t)Q4_VOCAB * sizeof(float));
+            while (!stop_gen && generated < max_tokens && draft_logits) {
+                if (atomic_load(&g_srv.abort_gen) || m->state.pos + Q4_DFLASH2_MAX_M + 2 >= m->state.max_seq) break;
+                int cur_m = 3;
+                if (g_srv.df2.ema_accept >= 0.85f && g_srv.df2.verify_m >= 5) cur_m = 5;
+                else if (g_srv.df2.ema_accept >= 0.78f && g_srv.df2.verify_m >= 4) cur_m = 4;
+                if (cur_m > g_srv.df2.verify_m) cur_m = g_srv.df2.verify_m;
+                if (generated + cur_m > max_tokens) cur_m = max_tokens - generated + 1;
+                if (cur_m < 2) cur_m = 2;
+
+                int32_t draft_toks[Q4_DFLASH2_MAX_M], vtoks[Q4_DFLASH2_MAX_M];
+                int n_draft = q4_dflash2_draft_block(&g_srv.df2, m, tok, cur_m, draft_logits, draft_toks);
+                vtoks[0] = tok;
+                for (int k = 0; k < n_draft; k++) vtoks[k + 1] = draft_toks[k];
+                int B = n_draft + 1;
+
+                int base_pos = m->state.pos;
+                int base_kv_pos = g_srv.df2.kv_pos;
+                g_df2_tap_dst = g_srv.df2.tap_buf;
+                g_df2_tap_base = 0;
+                q4_forward_batch(m, vtoks, B, g_srv.logits, 1, NULL, &g_srv.df2.snaps);
+                g_df2_tap_dst = NULL;
+
+                int n_acc = 0, n_commit = B;
+                int32_t bonus_tok = -1;
+                for (int b = 0; b < B; b++) {
+                    if (use_rej) {
+                        srv_dist_t p_dist;
+                        srv_build_dist_from_model(m, b, g_srv.logits + (size_t)b * Q4_VOCAB, temp, recent, n_recent, &p_dist);
+                        if (b < n_draft) {
+                            float pd = srv_dist_prob(&p_dist, draft_toks[b]);
+                            float u = srv_rng_f32(&rng);
+                            if (u <= pd) {
+                                n_acc++;
+                                OAI_EMIT_TOKEN(draft_toks[b]);
+                                if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
+                            } else {
+                                srv_dist_t q1; q1.ids[0] = draft_toks[b]; q1.probs[0] = 1.0f; q1.n = 1;
+                                bonus_tok = srv_dist_sample_residual(&p_dist, &q1, &rng);
+                                n_commit = b + 1;
+                                break;
+                            }
+                        } else {
+                            bonus_tok = (p_dist.n > 0) ? srv_dist_sample(&p_dist, &rng)
+                                                       : srv_sample_token_m(m, b, g_srv.logits + (size_t)b * Q4_VOCAB, temp, recent, n_recent);
+                        }
+                    } else {
+                        int32_t tgt = srv_sample_token_m(m, b, g_srv.logits + (size_t)b * Q4_VOCAB, temp, recent, n_recent);
+                        if (b < n_draft) {
+                            if (tgt == draft_toks[b]) {
+                                n_acc++;
+                                OAI_EMIT_TOKEN(draft_toks[b]);
+                                if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
+                            } else {
+                                bonus_tok = tgt;
+                                n_commit = b + 1;
+                                break;
+                            }
+                        } else {
+                            bonus_tok = tgt;
+                        }
+                    }
+                }
+                if (n_commit < B) {
+                    q4_mtp_restore_snap(&m->state, m->layers, &m->pool, &g_srv.df2.snaps, n_commit - 1, base_pos + n_commit);
+                }
+                q4_dflash2_ingest_ctx(&g_srv.df2, m, g_srv.df2.tap_buf, n_commit, base_kv_pos);
+                g_srv.df2.rounds++;
+                g_srv.df2.total_drafts += (uint64_t)n_draft;
+                g_srv.df2.total_accepted += (uint64_t)n_acc;
+                {
+                    float r_acc = (n_draft > 0) ? ((float)n_acc / (float)n_draft) : 0.0f;
+                    g_srv.df2.ema_accept = 0.80f * g_srv.df2.ema_accept + 0.20f * r_acc;
+                }
+                if (!stop_gen && generated < max_tokens && bonus_tok >= 0) {
+                    OAI_EMIT_TOKEN(bonus_tok);
+                    tok = bonus_tok;
+                }
+            }
+            free(draft_logits);
+        } else if (use_mtp && !stop_gen && generated < max_tokens) {
             float eff_margin = 0.0f, eff_k2_m1 = 0.0f, eff_k2_m2 = 0.0f;
             mtp_eff_thresholds(m, &g_srv.mtp, &eff_margin, &eff_k2_m1, &eff_k2_m2);
             const int use_rej = (temp > 0.01f);

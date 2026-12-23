@@ -76,37 +76,113 @@ static void run_bench(const char *path, int use_direct, size_t chunk, int nthrea
            (dt * 1000.0) / (nthreads * per_thread));
 }
 
-int main(void) {
-    const char *path = "/data/local/tmp/ufs_bench.bin";
-    const size_t FILE_MB = 512;
-    const size_t FILE_SZ = FILE_MB * 1024 * 1024;
-    printf("Creating %zu MB test file on UFS...\n", FILE_MB);
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) { perror("create"); return 1; }
-    size_t blk = 4 * 1024 * 1024;
-    uint8_t *buf = malloc(blk);
-    for (size_t i = 0; i < blk; i++) buf[i] = (uint8_t)(i * 31 + 7);
-    double tw0 = now_s();
-    for (size_t off = 0; off < FILE_SZ; off += blk) {
-        buf[0] = (uint8_t)(off >> 22);
-        if (write(fd, buf, blk) != (ssize_t)blk) { perror("write"); return 1; }
-    }
-    fsync(fd);
-    posix_fadvise(fd, 0, FILE_SZ, POSIX_FADV_DONTNEED);
-    close(fd);
-    free(buf);
-    printf("Write+fsync %zu MB in %.2fs (%.0f MB/s)\n\n", FILE_MB, now_s() - tw0, FILE_MB / (now_s() - tw0));
+static volatile int g_dram_stop = 0;
+static volatile uint64_t g_dram_bytes = 0;
 
-    printf("=== UFS 4.0 RANDOM EXPERT (1536 KB) READS ===\n");
+typedef struct {
+    const uint8_t *buf;
+    size_t sz;
+    int tid;
+} dram_worker_t;
+
+static void *dram_stream_worker(void *arg) {
+    dram_worker_t *d = (dram_worker_t *)arg;
+    const uint64_t *p = (const uint64_t *)d->buf;
+    size_t n = d->sz / sizeof(uint64_t);
+    uint64_t sink = 0;
+    while (!g_dram_stop) {
+        for (size_t i = 0; i < n; i += 8) {
+            sink += p[i] + p[i + 4];
+        }
+        __sync_fetch_and_add(&g_dram_bytes, (uint64_t)d->sz);
+    }
+    if (sink == 0xdeadbeefULL) printf(" ");
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    const char *path = "/data/local/tmp/ufs_bench.bin";
+    size_t file_mb = 512;
+    int dram_threads = 0;
+    int keep_file = 0;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) { path = argv[++i]; keep_file = 1; }
+        else if (strcmp(argv[i], "--size-mb") == 0 && i + 1 < argc) file_mb = (size_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--concurrent-dram-threads") == 0 && i + 1 < argc) dram_threads = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--keep") == 0) keep_file = 1;
+    }
+
+    if (!keep_file || access(path, R_OK) != 0) {
+        const size_t FILE_SZ = file_mb * 1024 * 1024;
+        printf("Creating %zu MB test file on UFS (%s)...\n", file_mb, path);
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) { perror("create"); return 1; }
+        size_t blk = 4 * 1024 * 1024;
+        uint8_t *buf = malloc(blk);
+        for (size_t i = 0; i < blk; i++) buf[i] = (uint8_t)(i * 31 + 7);
+        double tw0 = now_s();
+        for (size_t off = 0; off < FILE_SZ; off += blk) {
+            buf[0] = (uint8_t)(off >> 22);
+            if (write(fd, buf, blk) != (ssize_t)blk) { perror("write"); free(buf); close(fd); return 1; }
+        }
+        fsync(fd);
+        posix_fadvise(fd, 0, FILE_SZ, POSIX_FADV_DONTNEED);
+        close(fd);
+        free(buf);
+        printf("Write+fsync %zu MB in %.2fs (%.0f MB/s)\n\n", file_mb, now_s() - tw0, file_mb / (now_s() - tw0));
+    } else {
+        printf("Using existing file %s\n\n", path);
+    }
+
+    pthread_t dth[16];
+    dram_worker_t dw[16];
+    uint8_t *dram_buf = NULL;
+    size_t dram_sz = 128ULL * 1024 * 1024;
+    double dt_dram0 = 0.0;
+    if (dram_threads > 0) {
+        if (dram_threads > 16) dram_threads = 16;
+        if (posix_memalign((void **)&dram_buf, 64, dram_sz) == 0) {
+            memset(dram_buf, 0x5a, dram_sz);
+            g_dram_stop = 0;
+            g_dram_bytes = 0;
+            dt_dram0 = now_s();
+            for (int i = 0; i < dram_threads; i++) {
+                dw[i] = (dram_worker_t){ dram_buf, dram_sz, i };
+                pthread_create(&dth[i], NULL, dram_stream_worker, &dw[i]);
+            }
+            printf("[CONCURRENT] Started %d CPU DRAM streaming threads (128 MB buffer)\n\n", dram_threads);
+        }
+    }
+
+    printf("=== UFS 4.0 RANDOM EXPERT (1728 KB = Q4_0 1.77MB) READS ===\n");
+    run_bench(path, 1, 1728 * 1024, 1, 48);
+    run_bench(path, 1, 1728 * 1024, 4, 24);
+    run_bench(path, 1, 1728 * 1024, 8, 12);
+
+    printf("\n=== UFS 4.0 RANDOM EXPERT (1536 KB = B-T 4.0b) READS ===\n");
     run_bench(path, 1, 1536 * 1024, 1, 64);
     run_bench(path, 1, 1536 * 1024, 4, 32);
     run_bench(path, 1, 1536 * 1024, 8, 16);
     run_bench(path, 0, 1536 * 1024, 8, 16);
 
+    printf("\n=== UFS 4.0 RANDOM EXPERT (1152 KB = A-3b 3.0b) READS ===\n");
+    run_bench(path, 1, 1152 * 1024, 1, 64);
+    run_bench(path, 1, 1152 * 1024, 4, 32);
+    run_bench(path, 1, 1152 * 1024, 8, 16);
+
     printf("\n=== UFS 4.0 RANDOM ENGRAM (4 KB) READS ===\n");
     run_bench(path, 1, 4096, 1, 2000);
     run_bench(path, 1, 4096, 8, 500);
 
-    unlink(path);
+    if (dram_threads > 0 && dram_buf) {
+        g_dram_stop = 1;
+        for (int i = 0; i < dram_threads; i++) pthread_join(dth[i], NULL);
+        double dt_dram = now_s() - dt_dram0;
+        printf("\n[CONCURRENT] CPU DRAM streaming avg: %.2f GB/s over %.2fs\n",
+               (g_dram_bytes / 1e9) / dt_dram, dt_dram);
+        free(dram_buf);
+    }
+
+    if (!keep_file) unlink(path);
     return 0;
 }

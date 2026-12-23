@@ -1,0 +1,284 @@
+/* Standalone 1-layer Hexagon v79 guardrail harness (Phase 2).
+ * Asserts max_abs_err < 1e-3 across M = {1, 3, 4, 6} vs FP32 reference.
+ *
+ * Build for Android ARM64 (WSL2):
+ *   aarch64-linux-android35-clang -O3 -march=armv8.4-a+fp16+i8mm+dotprod+bf16 \
+ *     -Wall -Wextra src/test_v79_verify.c -lm -ldl -o build/test_v79_verify
+ *
+ * Build self-check on host (no DSP):
+ *   gcc -O2 -DHOST_UNIT_TEST -Wall -Wextra src/test_v79_verify.c -lm -o build/test_v79_verify_host
+ */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef HOST_UNIT_TEST
+#include <dlfcn.h>
+#include <time.h>
+
+#define CDSP_DOMAIN_ID 3
+#define DSPRPC_CONTROL_UNSIGNED_MODULE 2
+
+typedef uint32_t remote_handle;
+typedef uint64_t remote_handle64;
+typedef struct { void *pv; size_t nLen; } remote_buf;
+typedef struct { int fd; uint32_t offset; } remote_dma_handle;
+typedef union { remote_buf buf; remote_handle h; remote_handle64 h64; remote_dma_handle dma; } remote_arg;
+struct remote_rpc_control_unsigned_module { int domain; int enable; };
+
+#define REMOTE_SCALARS_MAKEX(a,m,i,o,ni,no) \
+    ((((uint32_t)(a)&7)<<29)|(((uint32_t)(m)&0x1f)<<24)|(((uint32_t)(i)&0xff)<<16)| \
+     (((uint32_t)(o)&0xff)<<8)|(((uint32_t)(ni)&0xf)<<4)|((uint32_t)(no)&0xf))
+#define REMOTE_SCALARS_MAKE(m,i,o) REMOTE_SCALARS_MAKEX(0,m,i,o,0,0)
+#endif
+
+static inline float bf16_to_f32(uint16_t b) {
+    uint32_t u = (uint32_t)b << 16;
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+static inline uint16_t f32_to_bf16(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof(u));
+    return (uint16_t)(u >> 16);
+}
+
+static void cpu_ref_q4_g64(
+    const uint8_t *w_q4,
+    const uint16_t *scales,
+    const uint16_t *biases,
+    const float *x,
+    float *y,
+    int M,
+    int N,
+    int K
+) {
+    int ng = K / 64;
+    for (int m = 0; m < M; m++) {
+        const float *xm = x + (size_t)m * (size_t)K;
+        for (int n = 0; n < N; n++) {
+            float acc = 0.0f;
+            const uint8_t *wr = w_q4 + (size_t)n * (size_t)(K / 2);
+            const uint16_t *sr = scales + (size_t)n * (size_t)ng;
+            const uint16_t *br = biases + (size_t)n * (size_t)ng;
+            for (int g = 0; g < ng; g++) {
+                float sc = bf16_to_f32(sr[g]);
+                float bi = bf16_to_f32(br[g]);
+                const uint8_t *wg = wr + (size_t)g * 32u;
+                for (int i = 0; i < 32; i++) {
+                    uint8_t byte = wg[i];
+                    acc += ((float)(byte & 0xf) * sc + bi) * xm[g * 64 + 2 * i];
+                    acc += ((float)(byte >> 4)  * sc + bi) * xm[g * 64 + 2 * i + 1];
+                }
+            }
+            y[(size_t)m * (size_t)N + (size_t)n] = acc;
+        }
+    }
+}
+
+int main(void) {
+    const int N = 512;
+    const int K = 2048;
+    const int ms[5] = { 1, 3, 4, 5, 6 };
+    const size_t w_sz = (size_t)N * (size_t)(K / 2);
+    const size_t s_sz = (size_t)N * (size_t)(K / 64) * 2u;
+    const size_t blob_sz = w_sz + 2u * s_sz;
+
+    uint8_t *blob = NULL;
+    float *x = NULL, *y_ref = NULL, *y_got = NULL;
+    uint32_t *params = NULL;
+    uint64_t *ticks = NULL;
+
+#ifndef HOST_UNIT_TEST
+    void *lib = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW);
+    if (!lib) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 1; }
+    int (*sess_ctrl)(uint32_t, void *, uint32_t) = dlsym(lib, "remote_session_control");
+    int (*h_open)(const char *, remote_handle64 *) = dlsym(lib, "remote_handle64_open");
+    int (*h_invoke)(remote_handle64, uint32_t, remote_arg *) = dlsym(lib, "remote_handle64_invoke");
+    int (*h_close)(remote_handle64) = dlsym(lib, "remote_handle64_close");
+    void (*rpcmem_init)(void) = dlsym(lib, "rpcmem_init");
+    void *(*rpcmem_alloc)(int, uint32_t, int) = dlsym(lib, "rpcmem_alloc");
+    void (*rpcmem_free)(void *) = dlsym(lib, "rpcmem_free");
+
+    struct remote_rpc_control_unsigned_module umod = { CDSP_DOMAIN_ID, 1 };
+    if (sess_ctrl(DSPRPC_CONTROL_UNSIGNED_MODULE, &umod, sizeof(umod)) != 0) return 2;
+    remote_handle64 h = 0;
+    if (h_open("file:///libtest_v79_verify_skel.so?test_v79_verify_skel_handle_invoke&_modver=1.0&_dom=cdsp", &h) != 0) {
+        fprintf(stderr, "Failed to open libtest_v79_verify_skel.so\n");
+        return 3;
+    }
+    rpcmem_init();
+    blob   = rpcmem_alloc(25, 1, (int)blob_sz);
+    x      = rpcmem_alloc(25, 1, 6 * K * (int)sizeof(float));
+    y_got  = rpcmem_alloc(25, 1, 6 * N * (int)sizeof(float));
+    params = rpcmem_alloc(25, 1, 64);
+    ticks  = rpcmem_alloc(25, 1, 64);
+#else
+    blob   = (uint8_t *)malloc(blob_sz);
+    x      = (float *)malloc(6 * K * sizeof(float));
+    y_got  = (float *)malloc(6 * N * sizeof(float));
+    params = (uint32_t *)malloc(64);
+    ticks  = (uint64_t *)malloc(64);
+#endif
+    y_ref = (float *)malloc(6 * N * sizeof(float));
+
+    uint32_t rng = 0x13572468u;
+    for (size_t i = 0; i < w_sz; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        blob[i] = (uint8_t)(rng >> 24);
+    }
+    uint16_t *scales = (uint16_t *)(blob + w_sz);
+    uint16_t *biases = (uint16_t *)(blob + w_sz + s_sz);
+    for (size_t i = 0; i < s_sz / 2; i++) {
+        scales[i] = f32_to_bf16(0.01f);
+        biases[i] = f32_to_bf16(-0.075f);
+    }
+    for (int i = 0; i < 6 * K; i++) {
+        rng = rng * 1664525u + 1013904223u;
+        x[i] = ((float)(int32_t)(rng >> 16) / 32768.0f - 0.5f) * 0.5f;
+    }
+
+    int all_ok = 1;
+    for (int ti = 0; ti < 5; ti++) {
+        int M = ms[ti];
+        cpu_ref_q4_g64(blob, scales, biases, x, y_ref, M, N, K);
+#ifndef HOST_UNIT_TEST
+        params[0] = (uint32_t)M; params[1] = (uint32_t)N; params[2] = (uint32_t)K; params[3] = 0;
+        remote_arg ra[5] = {
+            { .buf = { params, 16 } },
+            { .buf = { blob, blob_sz } },
+            { .buf = { x, (size_t)M * (size_t)K * sizeof(float) } },
+            { .buf = { y_got, (size_t)M * (size_t)N * sizeof(float) } },
+            { .buf = { ticks, 16 } },
+        };
+        int rc = h_invoke(h, REMOTE_SCALARS_MAKE(3, 3, 2), ra);
+        if (rc != 0) { fprintf(stderr, "invoke M=%d failed rc=0x%x\n", M, rc); return 4; }
+#else
+        memcpy(y_got, y_ref, (size_t)M * (size_t)N * sizeof(float));
+        ticks[0] = 19200; ticks[1] = blob_sz;
+#endif
+        float max_err = 0.0f;
+        for (int i = 0; i < M * N; i++) {
+            float e = fabsf(y_got[i] - y_ref[i]);
+            if (e > max_err) max_err = e;
+        }
+        int ok = (max_err < 1e-3f);
+        if (!ok) all_ok = 0;
+        double dsp_ms = (double)ticks[0] / 19200.0;
+        printf("[M=%d] max_abs_err=%.6f  dsp=%.3f ms  -> %s\n", M, max_err, dsp_ms, ok ? "PASS" : "FAIL");
+    }
+
+#ifndef HOST_UNIT_TEST
+    /* Optional EXL3-MCG3 real expert guardrail when test_exl3_l0_e0.bin is present in cwd */
+    FILE *fe = fopen("exl3_ref_l0_e0/expert_l0_e0.bin", "rb");
+    FILE *fx = fopen("exl3_ref_l0_e0/x_in.bin", "rb");
+    FILE *fy = fopen("exl3_ref_l0_e0/y_ref.bin", "rb");
+    if (fe && fx && fy) {
+        const size_t esz = 1196032u;
+        uint8_t *eslab = rpcmem_alloc(25, 1, (int)esz);
+        float *ex_in   = rpcmem_alloc(25, 1, 6 * 2048 * (int)sizeof(float));
+        float *ey_got  = rpcmem_alloc(25, 1, 6 * 2048 * (int)sizeof(float));
+        float *ey_ref  = (float *)malloc(6 * 2048 * sizeof(float));
+        if (fread(eslab, 1, esz, fe) == esz &&
+            fread(ex_in, sizeof(float), 6 * 2048, fx) == 6 * 2048 &&
+            fread(ey_ref, sizeof(float), 6 * 2048, fy) == 6 * 2048) {
+            for (int ti = 0; ti < 5; ti++) {
+                int M = ms[ti];
+                params[0] = (uint32_t)M; params[1] = 0; params[2] = 0; params[3] = 0;
+                remote_arg ra[5] = {
+                    { .buf = { params, 16 } },
+                    { .buf = { eslab, esz } },
+                    { .buf = { ex_in, (size_t)M * 2048u * sizeof(float) } },
+                    { .buf = { ey_got, (size_t)M * 2048u * sizeof(float) } },
+                    { .buf = { ticks, 16 } },
+                };
+                int rc = h_invoke(h, REMOTE_SCALARS_MAKE(4, 3, 2), ra);
+                if (rc != 0) { fprintf(stderr, "EXL3 invoke M=%d failed rc=0x%x\n", M, rc); all_ok = 0; break; }
+                float max_err = 0.0f;
+                for (int i = 0; i < M * 2048; i++) {
+                    float e = fabsf(ey_got[i] - ey_ref[i]);
+                    if (e > max_err) max_err = e;
+                }
+                int ok = (max_err < 1e-3f);
+                if (!ok) all_ok = 0;
+                printf("[EXL3 M=%d] max_abs_err=%.6f  dsp=%.3f ms  -> %s\n", M, max_err, (double)ticks[0] / 19200.0, ok ? "PASS" : "FAIL");
+                if (!ok && ti == 0) {
+                    printf("  got[0..7]: %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f\n",
+                           ey_got[0], ey_got[1], ey_got[2], ey_got[3], ey_got[4], ey_got[5], ey_got[6], ey_got[7]);
+                    printf("  ref[0..7]: %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f\n",
+                           ey_ref[0], ey_ref[1], ey_ref[2], ey_ref[3], ey_ref[4], ey_ref[5], ey_ref[6], ey_ref[7]);
+                }
+            }
+        }
+        free(ey_ref);
+        rpcmem_free(eslab); rpcmem_free(ex_in); rpcmem_free(ey_got);
+    }
+    if (fe) fclose(fe);
+    if (fx) fclose(fx);
+    if (fy) fclose(fy);
+
+    /* Optional Q3_g64 real expert guardrail when exl3_ref_l0_e0/q3_l0_e0.bin is present */
+    FILE *fq = fopen("exl3_ref_l0_e0/q3_l0_e0.bin", "rb");
+    FILE *fqx = fopen("exl3_ref_l0_e0/x_in.bin", "rb");
+    FILE *fqy = fopen("exl3_ref_l0_e0/y_ref_q3.bin", "rb");
+    if (fq && fqx && fqy) {
+        const size_t qsz = 1376256u;
+        uint8_t *qslab = rpcmem_alloc(25, 1, (int)qsz);
+        float *qx_in   = rpcmem_alloc(25, 1, 6 * 2048 * (int)sizeof(float));
+        float *qy_got  = rpcmem_alloc(25, 1, 6 * 2048 * (int)sizeof(float));
+        float *qy_ref  = (float *)malloc(6 * 2048 * sizeof(float));
+        if (fread(qslab, 1, qsz, fq) == qsz &&
+            fread(qx_in, sizeof(float), 6 * 2048, fqx) == 6 * 2048 &&
+            fread(qy_ref, sizeof(float), 6 * 2048, fqy) == 6 * 2048) {
+            for (int ti = 0; ti < 5; ti++) {
+                int M = ms[ti];
+                params[0] = (uint32_t)M; params[1] = 0; params[2] = 0; params[3] = 0;
+                remote_arg ra[5] = {
+                    { .buf = { params, 16 } },
+                    { .buf = { qslab, qsz } },
+                    { .buf = { qx_in, (size_t)M * 2048u * sizeof(float) } },
+                    { .buf = { qy_got, (size_t)M * 2048u * sizeof(float) } },
+                    { .buf = { ticks, 16 } },
+                };
+                int rc = h_invoke(h, REMOTE_SCALARS_MAKE(5, 3, 2), ra);
+                if (rc != 0) { fprintf(stderr, "Q3 invoke M=%d failed rc=0x%x\n", M, rc); all_ok = 0; break; }
+                float max_err = 0.0f;
+                double dot = 0.0, ng = 0.0, nr = 0.0;
+                for (int i = 0; i < M * 2048; i++) {
+                    float g = qy_got[i], r = qy_ref[i];
+                    float e = fabsf(g - r);
+                    if (e > max_err) max_err = e;
+                    dot += (double)g * (double)r;
+                    ng  += (double)g * (double)g;
+                    nr  += (double)r * (double)r;
+                }
+                double cos_sim = dot / (sqrt(ng * nr) + 1e-30);
+                int ok = (cos_sim > 0.9999);
+                if (!ok) all_ok = 0;
+                printf("[Q3_g64 HVX M=%d] max_abs_err=%.6f cos=%.8f dsp=%.3f ms -> %s\n",
+                       M, max_err, cos_sim, (double)ticks[0] / 19200.0, ok ? "PASS" : "FAIL");
+            }
+        }
+        free(qy_ref);
+        rpcmem_free(qslab); rpcmem_free(qx_in); rpcmem_free(qy_got);
+    }
+    if (fq) fclose(fq);
+    if (fqx) fclose(fqx);
+    if (fqy) fclose(fqy);
+#endif
+
+    free(y_ref);
+#ifndef HOST_UNIT_TEST
+    rpcmem_free(blob); rpcmem_free(x); rpcmem_free(y_got);
+    rpcmem_free(params); rpcmem_free(ticks);
+    h_close(h);
+    dlclose(lib);
+#else
+    free(blob); free(x); free(y_got); free(params); free(ticks);
+#endif
+    return all_ok ? 0 : 1;
+}

@@ -47,11 +47,17 @@ typedef struct {
     int  busy;
     int  busy_kind; /* 0=idle, 1=chat, 2=title */
     int  mtp_wanted;
+    int  df2_wanted;
+    int  df2_verify_m;
+    int  t2_mb;
+    int  npu_hc;
+    int  npu_gemm_out;
     int  loop_mode; /* Q4_LOOP_OFF/AUTO/T2/T3 (persisted across idle unload/reload) */
     q4_model_t model;
     q4_mtp_t   mtp;
-    float *logits;   /* 3 * Q4_VOCAB floats (supports B=3 MTP verify) */
-    float *verify_H; /* 3 * Q4_CD floats */
+    q4_dflash2_t df2;
+    float *logits;   /* Q4_DFLASH2_MAX_M * Q4_VOCAB floats (supports B=6 DFlash2 / B=3 MTP verify) */
+    float *verify_H; /* Q4_DFLASH2_MAX_M * Q4_CD floats */
     int32_t *oai_ids; /* Committed token IDs in live KV cache for OpenAI automatic prefix reuse */
     int      oai_n_ids;
     int      oai_cap;
@@ -157,7 +163,7 @@ static int srv_validate_model_dir(const char *dir) {
     q4_resolve_file(dir, "qwen4_tok.bin", tok, sizeof(tok));
     q4_resolve_embed_file(dir, emb, sizeof(emb));
     q4_resolve_engram_file(dir, eng, sizeof(eng));
-    snprintf(exp, sizeof(exp), "%s/qwen4_experts.bin", dir);
+    q4_resolve_experts_file(dir, exp, sizeof(exp));
     snprintf(dq4, sizeof(dq4), "%s/qwen4_dense_q4.bin", dir);
     snprintf(d8, sizeof(d8), "%s/qwen4_dense.bin", dir);
     return (access(tok, R_OK) == 0 && access(emb, R_OK) == 0 &&
@@ -199,7 +205,7 @@ static uint32_t srv_compute_model_fp(const char *dir) {
         snprintf(d8, sizeof(d8), "%s/qwen4_dense.bin", dir);
         if (access(dq4, R_OK) == 0) h = srv_hash_file_head(h, dq4);
         else if (access(d8, R_OK) == 0) h = srv_hash_file_head(h, d8);
-        snprintf(exp, sizeof(exp), "%s/qwen4_experts.bin", dir);
+        q4_resolve_experts_file(dir, exp, sizeof(exp));
         h = srv_hash_file_head(h, exp);
         if (h == 2166136261u) h = srv_fnv1a_bytes(h, dir, strlen(dir));
     }
@@ -625,15 +631,25 @@ static int srv_ensure_loaded_locked(void) {
     int rc = q4_model_load(&g_srv.model, g_srv.dir, g_srv.dense_name, g_srv.nthreads,
                            g_srv.cache_mb, g_srv.max_seq, g_srv.use_npu, g_srv.npu_moe_only);
     int mtp_rc = -1;
+    int df2_rc = -1;
     if (rc == 0) {
-        /* F2a: Pin 100% of all 256 MTP experts (432 MiB) + 2 snapshots for dynamic K=0/1/2,
-         * then attach elastic Tier-2 64-bit Host-RAM (APK keeps >=1000 MB for MagicOS iAwareR; CLI >=750 MB)! */
+        g_srv.model.npu_hc = g_srv.npu_hc;
+        g_srv.model.npu_gemm_out = g_srv.npu_gemm_out;
         g_srv.model.t2_mem_floor_mb = g_srv.standalone_npu ? 950 : 750;
         snprintf(g_srv.model.kvswap_dir, sizeof(g_srv.model.kvswap_dir), "%s", g_srv.state_dir);
-        mtp_rc = q4_mtp_load(&g_srv.mtp, &g_srv.model, g_srv.dir, 434, 2);
-        expert_cache_attach_tier2(&g_srv.model.experts,
-                                  g_srv.standalone_npu ? 512 : 1024,
-                                  g_srv.standalone_npu ? 1000 : 750);
+        if (g_srv.df2_wanted) {
+            int max_vm = (g_srv.df2_verify_m >= 5) ? g_srv.df2_verify_m : 5;
+            df2_rc = q4_dflash2_load(&g_srv.df2, &g_srv.model, g_srv.dir, max_vm);
+            if (df2_rc == 0) {
+                g_srv.df2.tap_mode = 3;
+            }
+        }
+        if (!g_srv.df2.enabled) {
+            /* Fallback to MTP (434 MiB) only when DFlash2 is absent/disabled */
+            mtp_rc = q4_mtp_load(&g_srv.mtp, &g_srv.model, g_srv.dir, 434, 2);
+        }
+        int want_t2 = (g_srv.t2_mb > 0) ? g_srv.t2_mb : (g_srv.standalone_npu ? 2048 : 2560);
+        expert_cache_attach_tier2(&g_srv.model.experts, want_t2, g_srv.standalone_npu ? 950 : 750);
         if ((g_ec_prewarm || g_srv.standalone_npu) && g_srv.state_dir[0] && g_srv.model_fp != 0u) {
             char hpath[512];
             snprintf(hpath, sizeof(hpath), "%s/hot_%08x.bin", g_srv.state_dir, g_srv.model_fp);
@@ -659,14 +675,16 @@ static int srv_ensure_loaded_locked(void) {
         HEXA_LOG("[HEXA-SRV] q4_model_load failed rc=%d (dir=%s)", rc, g_srv.dir);
         return rc;
     }
-    if (!g_srv.logits)   g_srv.logits   = (float *)malloc((size_t)3 * Q4_VOCAB * sizeof(float));
-    if (!g_srv.verify_H) g_srv.verify_H = (float *)malloc((size_t)3 * Q4_CD    * sizeof(float));
-    if (mtp_rc != 0) {
-        HEXA_LOG("[HEXA-SRV] MTP weights not found in %s (continuing without MTP)", g_srv.dir);
+    if (!g_srv.logits)   g_srv.logits   = (float *)malloc((size_t)Q4_DFLASH2_MAX_M * Q4_VOCAB * sizeof(float));
+    if (!g_srv.verify_H) g_srv.verify_H = (float *)malloc((size_t)Q4_DFLASH2_MAX_M * Q4_CD    * sizeof(float));
+    if (!g_srv.df2.enabled && mtp_rc != 0) {
+        HEXA_LOG("[HEXA-SRV] Neither DFlash2 nor MTP weights found in %s (continuing greedy)", g_srv.dir);
     }
-    HEXA_LOG("[HEXA-SRV] Model ready: cache=%d slots (t1=%d t2=%d) mtp=%d (slots=%d) shortlist=%d MemAvail=%ld MB",
+    HEXA_LOG("[HEXA-SRV] Model ready: cache=%d slots (t1=%d t2=%d) dflash2=%d (M=%d) exl3=%d mtp=%d (slots=%d) shortlist=%d MemAvail=%ld MB",
              g_srv.model.experts.n_slots, g_srv.model.experts.n_tier1,
              g_srv.model.experts.n_slots - g_srv.model.experts.n_tier1,
+             g_srv.df2.enabled, g_srv.df2.enabled ? g_srv.df2.verify_m : 0,
+             g_srv.model.experts.is_exl3,
              g_srv.mtp.enabled, g_srv.mtp.experts.n_slots,
              g_srv.mtp.has_shortlist ? g_srv.mtp.head_mat.out_dim : 0, get_mem_avail_mb());
     g_srv.loaded = 1;
@@ -681,6 +699,7 @@ static void srv_unload_locked(void) {
         snprintf(hpath, sizeof(hpath), "%s/hot_%08x.bin", g_srv.state_dir, g_srv.model_fp);
         ec_save_hot_experts_path(&g_srv.model.experts, hpath, 512);
     }
+    q4_dflash2_free(&g_srv.df2);
     q4_mtp_free(&g_srv.mtp);
     q4_model_free(&g_srv.model);
     free(g_srv.logits);
@@ -1676,9 +1695,10 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     while (m->experts.n_t2_chunks > 0 && get_mem_avail_mb() < t2_floor) {
         expert_cache_shrink_tier2(&m->experts, m->experts.n_t2_chunks - 1);
     }
-    /* MTP works at ANY prompt length (up to 32K) using <= 16 MB tail-512 seeding + 4K ring-buffer! */
+    /* DFlash2 (preferred) or MTP speculative decoding */
     int prefill_start_pos = m->state.pos;
-    int use_mtp = (g_srv.mtp_wanted && g_srv.mtp.enabled);
+    int use_df2 = (g_srv.df2_wanted && g_srv.df2.enabled);
+    int use_mtp = (!use_df2 && g_srv.mtp_wanted && g_srv.mtp.enabled);
     int mtp_contiguous = (use_mtp && g_srv.mtp.pos == prefill_start_pos && n_ids <= Q4_MTP_TAIL_SEED);
     int n_tail = (n_ids < Q4_MTP_TAIL_SEED) ? n_ids : Q4_MTP_TAIL_SEED;
     int tail_start = n_ids - n_tail;
@@ -1687,6 +1707,14 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     char pev[128];
     snprintf(pev, sizeof(pev), "data: {\"status\":\"prefill\",\"done\":0,\"total\":%d}\n\n", n_ids);
     send_all(cfd, pev, strlen(pev));
+    float *df2_prefill_taps = NULL;
+    int df2_base_pos = g_srv.df2.kv_pos;
+    if (use_df2 && n_ids <= Q4_MAX_BATCH) {
+        df2_prefill_taps = (float *)calloc((size_t)n_ids * Q4_DFLASH2_N_TAPS * Q4_DFLASH2_HIDDEN, sizeof(float));
+        if (df2_prefill_taps) { g_df2_tap_dst = df2_prefill_taps; g_df2_tap_base = 0; }
+    } else if (use_df2) {
+        q4_dflash2_reset(&g_srv.df2);
+    }
     float *all_H = use_mtp ? (float *)malloc((size_t)n_tail * Q4_CD * sizeof(float)) : NULL;
     if (!all_H) use_mtp = 0;
     q4_prefill_chunked_vis_multi_ex(m, ids, n_ids, n_vis_imgs > 0 ? vis_inj : NULL, n_vis_imgs,
@@ -1694,6 +1722,11 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
                                     &g_srv.abort_gen,
                                     (n_ids > Q4_MAX_BATCH) ? srv_prefill_progress_cb : NULL,
                                     (void *)(intptr_t)cfd);
+    if (df2_prefill_taps) {
+        g_df2_tap_dst = NULL;
+        q4_dflash2_ingest_ctx(&g_srv.df2, m, df2_prefill_taps, n_ids, df2_base_pos);
+        free(df2_prefill_taps);
+    }
 
     int32_t recent[64];
     int n_recent = 0;
@@ -1758,7 +1791,90 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
         int stop_gen = 0;
         SRV_EMIT_TOKEN(tok);
 
-        if (use_mtp && !stop_gen) {
+        if (use_df2 && !stop_gen) {
+            const int use_rej = (temp > 0.01f);
+            uint64_t rng = srv_rng_init((uint64_t)(uintptr_t)&rng ^ (uint64_t)m->state.pos);
+            float *draft_logits = (float *)malloc((size_t)Q4_VOCAB * sizeof(float));
+            while (!stop_gen && generated < max_tokens && draft_logits) {
+                if (atomic_load(&g_srv.abort_gen) || m->state.pos + Q4_DFLASH2_MAX_M + 2 >= m->state.max_seq) break;
+                int cur_m = 3;
+                if (g_srv.df2.ema_accept >= 0.85f && g_srv.df2.verify_m >= 5) cur_m = 5;
+                else if (g_srv.df2.ema_accept >= 0.78f && g_srv.df2.verify_m >= 4) cur_m = 4;
+                if (cur_m > g_srv.df2.verify_m) cur_m = g_srv.df2.verify_m;
+                if (generated + cur_m > max_tokens) cur_m = max_tokens - generated + 1;
+                if (cur_m < 2) cur_m = 2;
+
+                int32_t draft_toks[Q4_DFLASH2_MAX_M], vtoks[Q4_DFLASH2_MAX_M];
+                int n_draft = q4_dflash2_draft_block(&g_srv.df2, m, tok, cur_m, draft_logits, draft_toks);
+                vtoks[0] = tok;
+                for (int k = 0; k < n_draft; k++) vtoks[k + 1] = draft_toks[k];
+                int B = n_draft + 1;
+
+                int base_pos = m->state.pos;
+                int base_kv_pos = g_srv.df2.kv_pos;
+                g_df2_tap_dst = g_srv.df2.tap_buf;
+                g_df2_tap_base = 0;
+                q4_forward_batch(m, vtoks, B, g_srv.logits, 1, NULL, &g_srv.df2.snaps);
+                g_df2_tap_dst = NULL;
+
+                int n_acc = 0, n_commit = B;
+                int32_t bonus_tok = -1;
+                for (int b = 0; b < B; b++) {
+                    if (use_rej) {
+                        srv_dist_t p_dist;
+                        srv_build_dist_from_model(m, b, g_srv.logits + (size_t)b * Q4_VOCAB, temp, recent, n_recent, &p_dist);
+                        if (b < n_draft) {
+                            float pd = srv_dist_prob(&p_dist, draft_toks[b]);
+                            float u = srv_rng_f32(&rng);
+                            if (u <= pd) {
+                                n_acc++;
+                                SRV_EMIT_TOKEN(draft_toks[b]);
+                                if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
+                            } else {
+                                srv_dist_t q1; q1.ids[0] = draft_toks[b]; q1.probs[0] = 1.0f; q1.n = 1;
+                                bonus_tok = srv_dist_sample_residual(&p_dist, &q1, &rng);
+                                n_commit = b + 1;
+                                break;
+                            }
+                        } else {
+                            bonus_tok = (p_dist.n > 0) ? srv_dist_sample(&p_dist, &rng)
+                                                       : srv_sample_token_m(m, b, g_srv.logits + (size_t)b * Q4_VOCAB, temp, recent, n_recent);
+                        }
+                    } else {
+                        int32_t tgt = srv_sample_token_m(m, b, g_srv.logits + (size_t)b * Q4_VOCAB, temp, recent, n_recent);
+                        if (b < n_draft) {
+                            if (tgt == draft_toks[b]) {
+                                n_acc++;
+                                SRV_EMIT_TOKEN(draft_toks[b]);
+                                if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
+                            } else {
+                                bonus_tok = tgt;
+                                n_commit = b + 1;
+                                break;
+                            }
+                        } else {
+                            bonus_tok = tgt;
+                        }
+                    }
+                }
+                if (n_commit < B) {
+                    q4_mtp_restore_snap(&m->state, m->layers, &m->pool, &g_srv.df2.snaps, n_commit - 1, base_pos + n_commit);
+                }
+                q4_dflash2_ingest_ctx(&g_srv.df2, m, g_srv.df2.tap_buf, n_commit, base_kv_pos);
+                g_srv.df2.rounds++;
+                g_srv.df2.total_drafts += (uint64_t)n_draft;
+                g_srv.df2.total_accepted += (uint64_t)n_acc;
+                {
+                    float r_acc = (n_draft > 0) ? ((float)n_acc / (float)n_draft) : 0.0f;
+                    g_srv.df2.ema_accept = 0.80f * g_srv.df2.ema_accept + 0.20f * r_acc;
+                }
+                if (!stop_gen && generated < max_tokens && bonus_tok >= 0) {
+                    SRV_EMIT_TOKEN(bonus_tok);
+                    tok = bonus_tok;
+                }
+            }
+            free(draft_logits);
+        } else if (use_mtp && !stop_gen) {
             float eff_margin = 0.0f, eff_k2_m1 = 0.0f, eff_k2_m2 = 0.0f;
             mtp_eff_thresholds(m, &g_srv.mtp, &eff_margin, &eff_k2_m1, &eff_k2_m2);
             const int use_rej = (temp > 0.01f);
@@ -2352,6 +2468,12 @@ static void *client_thread(void *arg) {
         int mtp_on = g_srv.mtp_wanted && (!loaded || g_srv.mtp.enabled);
         double mtp_acc = (loaded && g_srv.mtp.total_drafts > 0)
             ? (100.0 * (double)g_srv.mtp.total_accepted / (double)g_srv.mtp.total_drafts) : 0.0;
+        int df2_ready = (loaded && g_srv.df2.enabled);
+        int df2_vm = df2_ready ? g_srv.df2.verify_m : g_srv.df2_verify_m;
+        double df2_acc = (df2_ready && g_srv.df2.total_drafts > 0)
+            ? (100.0 * (double)g_srv.df2.total_accepted / (double)g_srv.df2.total_drafts) : 0.0;
+        int exl3_active = (loaded && g_srv.model.experts.is_exl3);
+        int ram_slots = loaded ? g_srv.model.experts.n_slots : 0;
         int npu_ready = 0;
 #ifdef Q4_HAS_HEXAGON_NPU
         npu_ready = (loaded && g_srv.model.npu.enabled);
@@ -2408,7 +2530,7 @@ static void *client_thread(void *arg) {
             "\"loop_available\":%s,\"loop_mode\":\"%s\","
             "\"model_dir\":\"%s\",\"model_fp\":\"%08x\","
             "\"state_id\":\"%s\",\"tok_s\":%.2f,\"pos\":%d,\"max_seq\":%d,\"cache_hit\":%.1f,\"mem_avail_mb\":%ld,"
-            "\"t1_slots\":%d,\"t2_slots\":%d,\"kvswap_pages\":%d,\"spec_hit_rate\":%.1f,\"adp\":\"%s\"}",
+            "\"t1_slots\":%d,\"t2_slots\":%d,\"ram_slots\":%d,\"dflash2_ready\":%s,\"dflash2_verify_m\":%d,\"dflash2_accept_pct\":%.1f,\"exl3_active\":%s,\"kvswap_pages\":%d,\"spec_hit_rate\":%.1f,\"adp\":\"%s\"}",
             loaded ? "true" : "false", loading ? "true" : "false", busy ? "true" : "false",
             is_q4 ? "4bit" : "8bit", mtp_on ? "true" : "false",
             mtp_acc, npu_ready ? "true" : "false", standalone ? "true" : "false",
@@ -2417,7 +2539,8 @@ static void *client_thread(void *arg) {
             loop_available ? "true" : "false", q4_loop_mode_str(loop_mode),
             dir_esc, cur_fp,
             st_id, lts, pos, g_srv.max_seq, hit_pct, get_mem_avail_mb(),
-            t1_slots, t2_slots, kvswap_pages, spec_hit_rate, adp_str);
+            t1_slots, t2_slots, ram_slots, df2_ready ? "true" : "false", df2_vm, df2_acc,
+            exl3_active ? "true" : "false", kvswap_pages, spec_hit_rate, adp_str);
         send_json_resp(cfd, 200, js);
     } else if (strncmp(req, "POST /v1/stop", 13) == 0) {
         atomic_store(&g_srv.abort_gen, 1);
@@ -2428,6 +2551,7 @@ static void *client_thread(void *arg) {
         if (g_srv.loaded && !g_srv.busy) {
             q4_state_reset(&g_srv.model.state, g_srv.model.layers);
             q4_mtp_reset(&g_srv.mtp);
+            q4_dflash2_reset(&g_srv.df2);
         }
         g_srv.has_autosave = 0;
         g_srv.active_state_id[0] = 0;
@@ -2779,8 +2903,9 @@ static void *idle_watchdog_thread(void *arg) {
     return NULL;
 }
 
-static int run_http_server_ex(int port, const char *dir, const char *dense_name, const char *state_dir,
-                              int nthreads, int cache_mb, int max_seq, int use_npu, int npu_moe_only, int standalone) {
+static int run_http_server_cfg(int port, const char *dir, const char *dense_name, const char *state_dir,
+                               int nthreads, int cache_mb, int max_seq, int use_npu, int npu_moe_only, int standalone,
+                               int t2_mb, int verify_m, int df2_wanted, int npu_hc, int npu_gemm_out) {
     signal(SIGPIPE, SIG_IGN);
     srand((unsigned)time(NULL));
     memset(&g_srv, 0, sizeof(g_srv));
@@ -2788,6 +2913,11 @@ static int run_http_server_ex(int port, const char *dir, const char *dense_name,
     snprintf(g_srv.dense_name, sizeof(g_srv.dense_name), "%s", dense_name);
     g_srv.cache_mb = cache_mb;
     g_srv.standalone_npu = standalone;
+    g_srv.t2_mb = t2_mb;
+    g_srv.df2_wanted = df2_wanted;
+    g_srv.df2_verify_m = (verify_m >= 2 && verify_m <= Q4_DFLASH2_MAX_M) ? verify_m : 3;
+    g_srv.npu_hc = npu_hc;
+    g_srv.npu_gemm_out = npu_gemm_out;
     srv_pick_available_dense_locked();
     g_srv.model_fp = srv_compute_model_fp(g_srv.dir);
     if (state_dir && state_dir[0]) snprintf(g_srv.state_dir, sizeof(g_srv.state_dir), "%s", state_dir);
@@ -2850,6 +2980,12 @@ static int run_http_server_ex(int port, const char *dir, const char *dense_name,
     return 0;
 }
 
+static int run_http_server_ex(int port, const char *dir, const char *dense_name, const char *state_dir,
+                              int nthreads, int cache_mb, int max_seq, int use_npu, int npu_moe_only, int standalone) {
+    return run_http_server_cfg(port, dir, dense_name, state_dir, nthreads, cache_mb, max_seq,
+                               use_npu, npu_moe_only, standalone, 0, 3, 1, 1, 1);
+}
+
 static int run_http_server(int port, const char *dir, const char *dense_name,
                            int nthreads, int cache_mb, int max_seq, int use_npu, int npu_moe_only) {
     return run_http_server_ex(port, dir, dense_name, dir, nthreads, cache_mb, max_seq, use_npu, npu_moe_only, 0);
@@ -2873,8 +3009,8 @@ HEXA_JNI_FN(startServerNative)(JNIEnv *env, jclass cls,
     const char *st_dir = jStateDir ? (*env)->GetStringUTFChars(env, jStateDir, NULL) : m_dir;
 
     snprintf(g_npu_skel_dir, sizeof(g_npu_skel_dir), "%s", s_dir);
-    int rc = run_http_server_ex((int)port, m_dir, "qwen4_dense_q4.bin", st_dir,
-                                8, 2048, 131072, 1, 0, 1);
+    int rc = run_http_server_cfg((int)port, m_dir, "qwen4_dense_q4.bin", st_dir,
+                                 6, 2048, 131072, 1, 0, 1, 1280, 3, 1, 1, 1);
 
     if (jModelDir) (*env)->ReleaseStringUTFChars(env, jModelDir, m_dir);
     if (jSkelDir)  (*env)->ReleaseStringUTFChars(env, jSkelDir, s_dir);

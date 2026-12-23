@@ -1,0 +1,227 @@
+{
+  "target_tokens": 6000,
+  "logged_tokens": 6074,
+  "bytes": 1943680,
+  "segments": [
+    {
+      "start_tok": 0,
+      "end_tok": 299,
+      "delta_tok": 299,
+      "source": "wildbench",
+      "domain": "Editing",
+      "prompt_id": "ae006110bb364606",
+      "turn": 0,
+      "tok_s": 5.14,
+      "mem_avail_mb": 1610
+    },
+    {
+      "start_tok": 299,
+      "end_tok": 601,
+      "delta_tok": 302,
+      "source": "bigcodebench",
+      "domain": "python_engineering",
+      "prompt_id": "BigCodeBench/0",
+      "turn": 0,
+      "tok_s": 5.12,
+      "mem_avail_mb": 1466
+    },
+    {
+      "start_tok": 601,
+      "end_tok": 988,
+      "delta_tok": 387,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "44067482",
+      "turn": 0,
+      "tok_s": 4.78,
+      "mem_avail_mb": 1489
+    },
+    {
+      "start_tok": 988,
+      "end_tok": 1386,
+      "delta_tok": 398,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "44067482",
+      "turn": 1,
+      "tok_s": 5.55,
+      "mem_avail_mb": 1581
+    },
+    {
+      "start_tok": 1386,
+      "end_tok": 1695,
+      "delta_tok": 309,
+      "source": "swebench",
+      "domain": "repo_debug:astropy/astropy",
+      "prompt_id": "astropy__astropy-12907",
+      "turn": 0,
+      "tok_s": 4.74,
+      "mem_avail_mb": 1661
+    },
+    {
+      "start_tok": 1695,
+      "end_tok": 2039,
+      "delta_tok": 344,
+      "source": "wildbench",
+      "domain": "Planning",
+      "prompt_id": "8e03e31d4ed3413b",
+      "turn": 0,
+      "tok_s": 4.49,
+      "mem_avail_mb": 1564
+    },
+    {
+      "start_tok": 2039,
+      "end_tok": 2322,
+      "delta_tok": 283,
+      "source": "bigcodebench",
+      "domain": "python_engineering",
+      "prompt_id": "BigCodeBench/1",
+      "turn": 0,
+      "tok_s": 5.53,
+      "mem_avail_mb": 1552
+    },
+    {
+      "start_tok": 2322,
+      "end_tok": 2562,
+      "delta_tok": 240,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "49723273",
+      "turn": 0,
+      "tok_s": 5.05,
+      "mem_avail_mb": 1434
+    },
+    {
+      "start_tok": 2562,
+      "end_tok": 2914,
+      "delta_tok": 352,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "49723273",
+      "turn": 1,
+      "tok_s": 5.5,
+      "mem_avail_mb": 1323
+    },
+    {
+      "start_tok": 2914,
+      "end_tok": 3222,
+      "delta_tok": 308,
+      "source": "swebench",
+      "domain": "repo_debug:astropy/astropy",
+      "prompt_id": "astropy__astropy-13033",
+      "turn": 0,
+      "tok_s": 4.67,
+      "mem_avail_mb": 1336
+    },
+    {
+      "start_tok": 3222,
+      "end_tok": 3345,
+      "delta_tok": 123,
+      "source": "wildbench",
+      "domain": "Information seeking",
+      "prompt_id": "e0a2ff69ca8f4667",
+      "turn": 0,
+      "tok_s": 4.4,
+      "mem_avail_mb": 1346
+    },
+    {
+      "start_tok": 3345,
+      "end_tok": 3646,
+      "delta_tok": 301,
+      "source": "bigcodebench",
+      "domain": "python_engineering",
+      "prompt_id": "BigCodeBench/2",
+      "turn": 0,
+      "tok_s": 4.92,
+      "mem_avail_mb": 1368
+    },
+    {
+      "start_tok": 3646,
+      "end_tok": 3958,
+      "delta_tok": 312,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "72595869",
+      "turn": 0,
+      "tok_s": 5.2,
+      "mem_avail_mb": 1365
+    },
+    {
+      "start_tok": 3958,
+      "end_tok": 4046,
+      "delta_tok": 88,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "72595869",
+      "turn": 1,
+      "tok_s": 3.91,
+      "mem_avail_mb": 1361
+    },
+    {
+      "start_tok": 4046,
+      "end_tok": 4379,
+      "delta_tok": 333,
+      "source": "swebench",
+      "domain": "repo_debug:astropy/astropy",
+      "prompt_id": "astropy__astropy-13236",
+      "turn": 0,
+      "tok_s": 4.3,
+      "mem_avail_mb": 1337
+    },
+    {
+      "start_tok": 4379,
+      "end_tok": 4710,
+      "delta_tok": 331,
+      "source": "wildbench",
+      "domain": "Information seeking",
+      "prompt_id": "df80fe35b4b544b4",
+      "turn": 0,
+      "tok_s": 4.83,
+      "mem_avail_mb": 1297
+    },
+    {
+      "start_tok": 4710,
+      "end_tok": 5059,
+      "delta_tok": 349,
+      "source": "wildbench",
+      "domain": "Information seeking",
+      "prompt_id": "df80fe35b4b544b4",
+      "turn": 1,
+      "tok_s": 5.27,
+      "mem_avail_mb": 1339
+    },
+    {
+      "start_tok": 5059,
+      "end_tok": 5356,
+      "delta_tok": 297,
+      "source": "bigcodebench",
+      "domain": "python_engineering",
+      "prompt_id": "BigCodeBench/3",
+      "turn": 0,
+      "tok_s": 5.44,
+      "mem_avail_mb": 1337
+    },
+    {
+      "start_tok": 5356,
+      "end_tok": 5723,
+      "delta_tok": 367,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "9147946",
+      "turn": 0,
+      "tok_s": 4.84,
+      "mem_avail_mb": 1341
+    },
+    {
+      "start_tok": 5723,
+      "end_tok": 6074,
+      "delta_tok": 351,
+      "source": "mt_bench",
+      "domain": "writing",
+      "prompt_id": "9147946",
+      "turn": 1,
+      "tok_s": 6.22,
+      "mem_avail_mb": 1362
+    }
+  ]
+}
