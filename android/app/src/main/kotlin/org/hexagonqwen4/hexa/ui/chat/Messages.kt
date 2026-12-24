@@ -76,6 +76,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -489,7 +490,7 @@ private fun ApprovalCard(req: ApprovalRequest, onAnswer: (Boolean) -> Unit) {
                 Modifier.weight(1f).heightIn(min = 52.dp).clip(RoundedCornerShape(16.dp))
                     .border(1.dp, c.line, RoundedCornerShape(16.dp)).clickable { onAnswer(false) },
                 contentAlignment = Alignment.Center,
-            ) { Text("Deny", style = HexaType.label.copy(fontWeight = FontWeight.SemiBold), color = c.ink) }
+            ) { Text("Deny", style = HexaType.label.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp), color = c.ink) }
             PrimaryButton("Allow", onClick = { onAnswer(true) }, modifier = Modifier.weight(1f))
         }
     }
