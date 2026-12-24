@@ -248,6 +248,19 @@ static long get_mem_avail_mb(void) {
 
 /* ---------------- Persistent Atomic Spin-Barrier CPU Thread Pool ---------------- */
 #define MAX_CPU_THREADS 8
+#define MAX_IO_THREADS  8
+static int g_pin_perf_cores = -1; /* -1 = auto (ON for --serve, OFF for CLI), 0 = off, 1 = on */
+static int g_io_threads     = 6;  /* locked from UFS Q3_g64 QD sweep (3079 MB/s @ 4T DRAM) */
+
+static void q4_pin_perf_cores_if_enabled(void) {
+#if defined(__linux__)
+    if (g_pin_perf_cores != 1) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c = 0; c < 6; c++) CPU_SET(c, &set); /* SM8750-AC Oryon-M Perf cores cpu0..5 */
+    sched_setaffinity(0, sizeof(set), &set);
+#endif
+}
 typedef void (*pool_fn_t)(int tid, int nt, void *ctx);
 
 typedef struct {
@@ -290,6 +303,7 @@ static inline void futex_wake_all(_Atomic uint32_t *addr) {
 }
 
 static void *cpu_pool_worker(void *arg) {
+    q4_pin_perf_cores_if_enabled();
     pool_arg_t *a = (pool_arg_t *)arg;
     cpu_pool_t *p = a->p;
     int tid = a->tid;
@@ -321,6 +335,7 @@ static void *cpu_pool_worker(void *arg) {
 }
 
 static void cpu_pool_init(cpu_pool_t *p, int nt) {
+    q4_pin_perf_cores_if_enabled();
     memset(p, 0, sizeof(*p));
     if (nt < 1) nt = 1;
     if (nt > MAX_CPU_THREADS) nt = MAX_CPU_THREADS;
@@ -3048,6 +3063,7 @@ typedef struct {
     int B;
     int64_t row_ids[4][Q4_PLE_HEADS];
     float (*e_ple)[Q4_D];
+    int expected_threads;
     _Atomic int done_threads;
 } ple_prefetch_ctx_t;
 
@@ -3120,13 +3136,17 @@ static void ple_prefetch_start_batch(q4_model_t *m, const int32_t *toks, int B) 
         p2 = s1;
         p1 = s0;
     }
+    int ple_nt = g_io_threads;
+    if (ple_nt < 1) ple_nt = 1;
+    if (ple_nt > MAX_IO_THREADS) ple_nt = MAX_IO_THREADS;
+    g_ple_pf.expected_threads = ple_nt;
     atomic_store_explicit(&g_ple_pf.done_threads, 0, memory_order_release);
     m->ple_prefetched = B;
     io_pool_start_raw(ple_prefetch_worker, &g_ple_pf);
 }
 
 static inline void ple_prefetch_wait(void) {
-    while (atomic_load_explicit(&g_ple_pf.done_threads, memory_order_acquire) < 4) cpu_relax();
+    while (atomic_load_explicit(&g_ple_pf.done_threads, memory_order_acquire) < g_ple_pf.expected_threads) cpu_relax();
 }
 
 static void run_ple_engram(q4_model_t *m, int32_t tok, float *H) {
@@ -4254,7 +4274,8 @@ static void run_full_attn(q4_model_t *m, int l, const float *x, float *out) {
 /* Persistent 4-thread background pool for zero-syscall O_DIRECT UFS reads + async Phase-2 cache copies! */
 typedef struct {
     int inited;
-    pthread_t th[4];
+    int nt;
+    pthread_t th[MAX_IO_THREADS];
     pool_fn_t raw_fn;
     pool_fn_t raw_fn2;
     void *raw_ctx;
@@ -4266,10 +4287,11 @@ typedef struct {
 } io_pool_t;
 
 typedef struct { io_pool_t *p; int tid; } io_parg_t;
-static io_parg_t g_iopargs[4];
+static io_parg_t g_iopargs[MAX_IO_THREADS];
 static io_pool_t g_io_pool;
 
 static void *io_pool_worker(void *varg) {
+    q4_pin_perf_cores_if_enabled();
     io_parg_t *a = (io_parg_t *)varg;
     io_pool_t *p = a->p;
     int tid = a->tid;
@@ -4293,9 +4315,9 @@ static void *io_pool_worker(void *varg) {
         }
         if (atomic_load_explicit(&p->stop, memory_order_acquire)) return NULL;
         last_gen = g;
-        if (p->raw_fn) p->raw_fn(tid, 4, p->raw_ctx);
+        if (p->raw_fn) p->raw_fn(tid, p->nt, p->raw_ctx);
         atomic_fetch_sub_explicit(&p->pending_y, 1, memory_order_release);
-        if (p->raw_fn2) p->raw_fn2(tid, 4, p->raw_ctx);
+        if (p->raw_fn2) p->raw_fn2(tid, p->nt, p->raw_ctx);
         atomic_fetch_sub_explicit(&p->pending_copy, 1, memory_order_release);
     }
     return NULL;
@@ -4304,12 +4326,16 @@ static void *io_pool_worker(void *varg) {
 static void io_pool_ensure(void) {
     if (g_io_pool.inited) return;
     memset(&g_io_pool, 0, sizeof(g_io_pool));
+    int nt = g_io_threads;
+    if (nt < 1) nt = 1;
+    if (nt > MAX_IO_THREADS) nt = MAX_IO_THREADS;
+    g_io_pool.nt = nt;
     atomic_init(&g_io_pool.gen, 0);
     atomic_init(&g_io_pool.pending_y, 0);
     atomic_init(&g_io_pool.pending_copy, 0);
     atomic_init(&g_io_pool.sleeping, 0);
     atomic_init(&g_io_pool.stop, 0);
-    for (int t = 0; t < 4; t++) {
+    for (int t = 0; t < nt; t++) {
         g_iopargs[t] = (io_parg_t){ &g_io_pool, t };
         pthread_create(&g_io_pool.th[t], NULL, io_pool_worker, &g_iopargs[t]);
     }
@@ -4327,8 +4353,8 @@ static void io_pool_start_raw2(pool_fn_t fn1, pool_fn_t fn2, void *ctx) {
     g_io_pool.raw_fn = fn1;
     g_io_pool.raw_fn2 = fn2;
     g_io_pool.raw_ctx = ctx;
-    atomic_store_explicit(&g_io_pool.pending_y, 4, memory_order_release);
-    atomic_store_explicit(&g_io_pool.pending_copy, 4, memory_order_release);
+    atomic_store_explicit(&g_io_pool.pending_y, (uint32_t)g_io_pool.nt, memory_order_release);
+    atomic_store_explicit(&g_io_pool.pending_copy, (uint32_t)g_io_pool.nt, memory_order_release);
     atomic_fetch_add_explicit(&g_io_pool.gen, 1, memory_order_seq_cst);
     if (atomic_load_explicit(&g_io_pool.sleeping, memory_order_seq_cst) != 0) {
         futex_wake_all(&g_io_pool.gen);
@@ -4349,7 +4375,7 @@ static void io_pool_destroy(void) {
     atomic_store_explicit(&g_io_pool.stop, 1, memory_order_release);
     atomic_fetch_add_explicit(&g_io_pool.gen, 1, memory_order_release);
     futex_wake_all(&g_io_pool.gen);
-    for (int t = 0; t < 4; t++) pthread_join(g_io_pool.th[t], NULL);
+    for (int t = 0; t < g_io_pool.nt; t++) pthread_join(g_io_pool.th[t], NULL);
     g_io_pool.inited = 0;
 }
 
@@ -5216,6 +5242,13 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--cpu-gemm-out") == 0) npu_gemm_out = 0;
         else if (strcmp(argv[i], "--lm-split") == 0 && i + 1 < argc) g_lm_split_pct = atoi(argv[++i]);
         else if (strcmp(argv[i], "--spec-p") == 0 && i + 1 < argc) g_spec_p = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--pin-perf-cores") == 0) g_pin_perf_cores = 1;
+        else if (strcmp(argv[i], "--no-pin-perf-cores") == 0) g_pin_perf_cores = 0;
+        else if (strcmp(argv[i], "--io-threads") == 0 && i + 1 < argc) {
+            g_io_threads = atoi(argv[++i]);
+            if (g_io_threads < 1) g_io_threads = 1;
+            if (g_io_threads > MAX_IO_THREADS) g_io_threads = MAX_IO_THREADS;
+        }
         else if (strcmp(argv[i], "--split-io") == 0 && i + 1 < argc) g_io_split_reads = atoi(argv[++i]);
         else if (strcmp(argv[i], "--top-k") == 0 && i + 1 < argc) {
             g_moe_active_k = atoi(argv[++i]);
@@ -5361,6 +5394,9 @@ int main(int argc, char **argv) {
         cpu_pool_destroy(&vpool);
         return (cos_sim > 0.990) ? 0 : 2;
     }
+
+    if (g_pin_perf_cores < 0) g_pin_perf_cores = (serve_port > 0) ? 1 : 0;
+    q4_pin_perf_cores_if_enabled();
 
     if (serve_port > 0) {
         int srv_df2 = (use_dflash2 == -1) ? 0 : 1;

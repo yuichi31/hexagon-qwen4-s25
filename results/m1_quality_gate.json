@@ -1,0 +1,603 @@
+{
+  "url": "http://127.0.0.1:8765",
+  "timestamp": "2026-12-24T17:48:24+0800",
+  "math_probe": {
+    "pass": true,
+    "tokens": 112,
+    "tok_s": 5.22,
+    "text": "## Average Speed Calculation\n\n**Step 1: Total distance**\n\n120 km + 60 km = **180 km**\n\n**Step 2: Total time**\n\n1.5 hours + 1 hour = **2.5 hours**\n\n**Step 3: Average speed**\n\n$$\\text{Average speed} = \\frac{\\text{Total distance}}{\\text{Total time}} = \\frac{180}{2.5} = \\boxed{72 \\text{ km/h}}$$"
+  },
+  "math_logic": [
+    {
+      "id": "m01",
+      "expected": "888",
+      "pass": true,
+      "tokens": 3,
+      "tok_s": 4.76,
+      "text": "888"
+    },
+    {
+      "id": "m02",
+      "expected": "121",
+      "pass": true,
+      "tokens": 38,
+      "tok_s": 5.36,
+      "text": "1024 / 16 = 64, and 19 \u00d7 3 = 57.\n\n64 + 57 = **121**"
+    },
+    {
+      "id": "m03",
+      "expected": "69",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 2.52,
+      "text": "69"
+    },
+    {
+      "id": "m04",
+      "expected": "17",
+      "pass": true,
+      "tokens": 23,
+      "tok_s": 5.38,
+      "text": "5x - 17 = 68\n5x = 85\nx = 17"
+    },
+    {
+      "id": "m05",
+      "expected": "12",
+      "pass": false,
+      "tokens": 17,
+      "tok_s": 4.16,
+      "text": "1000 \u00f7 13 = 76 remainder **2**"
+    },
+    {
+      "id": "m06",
+      "expected": "56",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 1.36,
+      "text": "56"
+    },
+    {
+      "id": "m07",
+      "expected": "176",
+      "pass": true,
+      "tokens": 50,
+      "tok_s": 5.85,
+      "text": "Perimeter = 54 cm, so half-perimeter = 27 cm.\n\nWidth = 27 \u2212 16 = 11 cm.\n\nArea = 16 \u00d7 11 = **176**"
+    },
+    {
+      "id": "m08",
+      "expected": "210",
+      "pass": true,
+      "tokens": 5,
+      "tok_s": 3.65,
+      "text": "**210**"
+    },
+    {
+      "id": "m09",
+      "expected": "10",
+      "pass": false,
+      "tokens": 1,
+      "tok_s": 2.76,
+      "text": "9"
+    },
+    {
+      "id": "m10",
+      "expected": "12600",
+      "pass": true,
+      "tokens": 5,
+      "tok_s": 5.31,
+      "text": "12600"
+    },
+    {
+      "id": "m11",
+      "expected": "1792",
+      "pass": true,
+      "tokens": 16,
+      "tok_s": 5.46,
+      "text": "2048 - 256 = **1792**"
+    },
+    {
+      "id": "m12",
+      "expected": "63",
+      "pass": true,
+      "tokens": 76,
+      "tok_s": 6.05,
+      "text": "a_1 = 3\na_2 = 2(3) + 1 = 7\na_3 = 2(7) + 1 = 15\na_4 = 2(15) + 1 = 31\na_5 = 2(31) + 1 = **63**"
+    },
+    {
+      "id": "m13",
+      "expected": "100",
+      "pass": true,
+      "tokens": 48,
+      "tok_s": 5.75,
+      "text": "The shirt costs $80 after a 20% discount, so $80 = 80% of the original price.\n\nOriginal price = $80 \u00f7 0.80 = **100**"
+    },
+    {
+      "id": "m14",
+      "expected": "42",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 1.37,
+      "text": "42"
+    },
+    {
+      "id": "m15",
+      "expected": "36",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 1.42,
+      "text": "36"
+    },
+    {
+      "id": "m16",
+      "expected": "15",
+      "pass": true,
+      "tokens": 4,
+      "tok_s": 2.74,
+      "text": "**15**"
+    },
+    {
+      "id": "m17",
+      "expected": "3",
+      "pass": true,
+      "tokens": 25,
+      "tok_s": 7.11,
+      "text": "17 \u00d7 19 = 323, and 323 mod 10 = **3**."
+    },
+    {
+      "id": "m18",
+      "expected": "Carol",
+      "pass": true,
+      "tokens": 1,
+      "tok_s": 2.55,
+      "text": "Carol"
+    },
+    {
+      "id": "m19",
+      "expected": "16",
+      "pass": true,
+      "tokens": 30,
+      "tok_s": 5.84,
+      "text": "**16**\n\n65536 = 2\u00b9\u2076, so 16 bits are needed to uniquely address each byte."
+    },
+    {
+      "id": "m20",
+      "expected": "10240",
+      "pass": true,
+      "tokens": 77,
+      "tok_s": 5.28,
+      "text": "**10240**\n\nWorking: 14092865536 \u2212 4096 = 14092861440 bytes of expert data, and 14092861440 \u00f7 1376256 = 10240."
+    }
+  ],
+  "coding": [
+    {
+      "id": "c01",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 93,
+      "tok_s": 6.42,
+      "text": "```python\ndef binary_search(arr, target):\n    low, high = 0, len(arr) - 1\n    while low <= high:\n        mid = (low + high) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            low = mid + 1\n        else:\n            high = mid - 1\n    return -1\n```"
+    },
+    {
+      "id": "c02",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 38,
+      "tok_s": 5.99,
+      "text": "```python\ndef is_palindrome(s):\n    cleaned = ''.join(c.lower() for c in s if c.isalnum())\n    return cleaned == cleaned[::-1]\n```"
+    },
+    {
+      "id": "c03",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 103,
+      "tok_s": 6.27,
+      "text": "```python\ndef merge_intervals(intervals):\n    if not intervals:\n        return []\n    intervals.sort(key=lambda x: x[0])\n    merged = [list(intervals[0])]\n    for start, end in intervals[1:]:\n        if start <= merged[-1][1]:\n            merged[-1][1] = max(merged[-1][1], end)\n        else:\n            merged.append([start, end])\n    return merged\n```"
+    },
+    {
+      "id": "c04",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 43,
+      "tok_s": 3.54,
+      "text": "```python\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```"
+    },
+    {
+      "id": "c05",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 112,
+      "tok_s": 3.9,
+      "text": "```python\ndef rle_encode(s):\n    if not s:\n        return ''\n    result = []\n    count = 1\n    for i in range(1, len(s)):\n        if s[i] == s[i - 1]:\n            count += 1\n        else:\n            result.append(s[i - 1])\n            result.append(str(count))\n            count = 1\n    result.append(s[-1])\n    result.append(str(count))\n    return ''.join(result)\n```"
+    },
+    {
+      "id": "c06",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 30,
+      "tok_s": 4.53,
+      "text": "```python\ndef align_up(n, alignment):\n    return (n + alignment - 1) & ~(alignment - 1)\n```"
+    },
+    {
+      "id": "c07",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 86,
+      "tok_s": 3.86,
+      "text": "```python\ndef balanced_parens(s):\n    stack = []\n    pairs = {')': '(', ']': '[', '}': '{'}\n    for c in s:\n        if c in '([{':\n            stack.append(c)\n        elif c in ')]}':\n            if not stack or stack.pop() != pairs[c]:\n                return False\n    return not stack\n```"
+    },
+    {
+      "id": "c08",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 25,
+      "tok_s": 4.15,
+      "text": "```python\ndef clamp(x, lo, hi):\n    return max(lo, min(hi, x))\n```"
+    },
+    {
+      "id": "c09",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 52,
+      "tok_s": 4.8,
+      "text": "```python\ndef flatten(nested):\n    result = []\n    for item in nested:\n        if isinstance(item, list):\n            result.extend(flatten(item))\n        else:\n            result.append(item)\n    return result\n```"
+    },
+    {
+      "id": "c10",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 54,
+      "tok_s": 5.22,
+      "text": "```python\ndef unique_preserve_order(items):\n    seen = set()\n    result = []\n    for item in items:\n        if item not in seen:\n            seen.add(item)\n            result.append(item)\n    return result\n```"
+    },
+    {
+      "id": "c11",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 43,
+      "tok_s": 5.09,
+      "text": "```python\ndef gcd(a, b):\n    a, b = abs(a), abs(b)\n    while b:\n        a, b = b, a % b\n    return a\n```"
+    },
+    {
+      "id": "c12",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 34,
+      "tok_s": 4.71,
+      "text": "```python\ndef chunk_list(lst, size):\n    return [lst[i:i + size] for i in range(0, len(lst), size)]\n```"
+    },
+    {
+      "id": "c13",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 50,
+      "tok_s": 4.22,
+      "text": "```c\n#include <stddef.h>\n\nsize_t q4_align4096_bytes(size_t n) {\n    return (n + 4095) & ~(size_t)4095;\n}\n```"
+    },
+    {
+      "id": "c14",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 43,
+      "tok_s": 4.16,
+      "text": "```c\n#define HEX_CLAMP_I8(x) ((x) < -127 ? -127 : ((x) > 127 ? 127 : (x)))\n```"
+    },
+    {
+      "id": "c15",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 50,
+      "tok_s": 3.49,
+      "text": "```sh\nunset LD_LIBRARY_PATH; ADSP_LIBRARY_PATH='/data/local/tmp;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp' /data/local/tmp/qwen4_android --dir /data/local/tmp/qwen4\n```"
+    },
+    {
+      "id": "c16",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 42,
+      "tok_s": 4.47,
+      "text": "```c\ntypedef struct {\n    uint32_t magic;\n    uint32_t layer_id;\n    uint64_t file_off;\n} q4_slot_hdr_t;\n```"
+    },
+    {
+      "id": "c17",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 46,
+      "tok_s": 4.31,
+      "text": "```c\n#include <fcntl.h>\n#include <unistd.h>\n\nint open_config_v2(void) {\n    return open(\"/data/local/tmp/qwen4/config_v2.json\", O_RDONLY);\n}\n```"
+    },
+    {
+      "id": "c18",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 38,
+      "tok_s": 4.92,
+      "text": "```c\n#include <stdint.h>\n\nint q4_popcount_u64(uint64_t x) {\n    return __builtin_popcountll(x);\n}\n```"
+    },
+    {
+      "id": "c19",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 33,
+      "tok_s": 3.83,
+      "text": "```\nadb -s R5CY204B9GB pull /data/local/tmp/results/router_trace_v2.bin results/router_trace_v2.bin\n```"
+    },
+    {
+      "id": "c20",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 44,
+      "tok_s": 4.75,
+      "text": "```c\n#include <stdint.h>\n\nint q4_is_aligned_64(const void *p) {\n    return ((uintptr_t)p & 63u) == 0;\n}\n```"
+    }
+  ],
+  "tool_json": [
+    {
+      "id": "t01",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "read_device_file",
+        "arguments": {
+          "path": "/data/local/tmp/qwen4/qwen4_tok.bin",
+          "max_bytes": 4096
+        }
+      },
+      "wall_s": 39.574
+    },
+    {
+      "id": "t02",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "run_ufs_bench",
+        "arguments": {
+          "file": "/data/local/tmp/qwen4/qwen4_experts_q3.bin",
+          "threads": 4,
+          "direct": true
+        }
+      },
+      "wall_s": 43.858
+    },
+    {
+      "id": "t03",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "set_server_config",
+        "arguments": {
+          "t2_mb": 2560,
+          "verify_m": 5,
+          "pin_perf_cores": true
+        }
+      },
+      "wall_s": 40.173
+    },
+    {
+      "id": "t04",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "check_thermal_zone",
+        "arguments": {
+          "zone": "thermal_zone12",
+          "unit": "C"
+        }
+      },
+      "wall_s": 44.251
+    },
+    {
+      "id": "t05",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "read_device_file",
+        "arguments": {
+          "path": "/data/local/tmp/hexa_srv.log",
+          "max_bytes": 2048
+        }
+      },
+      "wall_s": 47.955
+    },
+    {
+      "id": "t06",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "run_ufs_bench",
+        "arguments": {
+          "file": "/data/local/tmp/qwen4/qwen4_engram.bin",
+          "threads": 2,
+          "direct": true
+        }
+      },
+      "wall_s": 41.934
+    },
+    {
+      "id": "t07",
+      "pass": false,
+      "detail": "missing_tool_call",
+      "parsed": null,
+      "wall_s": 56.926
+    },
+    {
+      "id": "t08",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "read_device_file",
+        "arguments": {
+          "path": "/data/local/tmp/backup_stock/libqwen4_skel.so",
+          "max_bytes": 1024
+        }
+      },
+      "wall_s": 37.827
+    },
+    {
+      "id": "t09",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "check_thermal_zone",
+        "arguments": {
+          "zone": "cpu-0-0",
+          "unit": "C"
+        }
+      },
+      "wall_s": 42.59
+    },
+    {
+      "id": "t10",
+      "pass": false,
+      "detail": "missing_tool_call",
+      "parsed": null,
+      "wall_s": 51.151
+    }
+  ],
+  "multiturn": [
+    {
+      "turn": 1,
+      "tokens": 260,
+      "tok_s": 4.16,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0241,
+        "reasons": []
+      },
+      "text": "# Lock-Free SPSC Ring Buffer in C\n\n## The Core Idea\n\nA single-producer, single-consumer ring buffer avoids locks by exploiting a fundamental property: **only one thread writes the head index, and only one thread writes the tail index**. This means there are never two threads writing the same variable, eliminating the need for mutexes. The challenge is ensuring the consumer sees the producer's data writes *before* the updated head index, and vice versa.\n\n## The Structure\n\n```c\n#include <stdatomic.h>\n#include <stdbool.h>\n#include <string.h>\n\n#define RING_SIZE 1024  // must be power of 2 for fast modulo\n\ntypedef struct {\n    char buf[RING_SIZE];\n    atomic_uint head;  // written by consumer, read by producer\n    atomic_uint tail;  // written by producer, read by consumer\n} spsc_ring;\n```\n\n`head` and `tail` are indices into the buffer. The producer writes data at `tail` and advances `tail`. The consumer reads from `head` and advances `head`. The buffer is empty when `head == tail`, and full when `tail - head == RING_SIZE`.\n\n## The Critical Memory Ordering Problem\n\n"
+    },
+    {
+      "turn": 2,
+      "tokens": 260,
+      "tok_s": 4.12,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0096,
+        "reasons": []
+      },
+      "text": "# Complete C11 SPSC Ring Buffer (uint32_t, Power-of-Two)\n\n## Full Implementation\n\n```c\n#include <stdatomic.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include <stdlib.h>\n\n/* Must be a power of two so we can use & instead of % */\n#define RING_CAPACITY 1024\n\ntypedef struct {\n    uint32_t buf[RING_CAPACITY];\n    atomic_uint head;  /* consumer writes, producer reads */\n    atomic_uint tail;  /* producer writes,  consumer reads */\n} spsc_ring;\n\n/* \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n *  Initialisation\n * \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\nvoid spsc_ring_init(spsc_ring *r)\n{\n    atomic_store_explicit(&r->head, 0, memory_order_relaxed);\n    atomic_store_explicit(&r->tail, 0, memory_order_relaxed);\n    /* No fence needed: both stores happen before either thread\n       is spawned, so they are visible to both. */\n}\n\n/* \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n *  Producer side\n"
+    },
+    {
+      "turn": 3,
+      "tokens": 260,
+      "tok_s": 3.94,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0062,
+        "reasons": []
+      },
+      "text": "# Batch Push Helper and False-Sharing Analysis\n\n## Batch Push Helper\n\nThe key insight: we can push multiple items into the ring buffer, then publish them with a **single** atomic store to `tail`. This amortises the cost of the expensive release-store across the entire batch.\n\n```c\n/*\n * Push up to *count items from src into the ring.\n * Returns the number of items actually pushed (0 if ring is full).\n *\n * All items become visible to the consumer in one atomic release\n * store to tail \u2014 no partial visibility.\n */\nsize_t spsc_ring_push_batch(spsc_ring *r, const uint32_t *src, size_t count)\n{\n    /* Read tail once \u2014 only the producer writes it */\n    unsigned tail = atomic_load_explicit(&r->tail, memory_order_relaxed);\n\n    /* Read head \u2014 acquire ensures we see the consumer's latest\n       progress so we never overwrite unread data */\n    unsigned head = atomic_load_explicit(&r->head, memory_order_acquire);\n\n    /* How many slots are free? */\n    unsigned free_slots = RING_CAPACITY - (tail - head);\n\n    if (count > free_slots)\n        count ="
+    },
+    {
+      "turn": 4,
+      "tokens": 260,
+      "tok_s": 3.78,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0,
+        "reasons": []
+      },
+      "text": "# Pthread-Based Unit Test: FIFO Order and Zero Lost Items\n\n## Test Strategy\n\nWe push a known sequence `0, 1, 2, \u2026, N-1` from the producer and consume on the consumer. We verify:\n\n1. **FIFO order** \u2014 every value received equals its expected position.\n2. **Zero lost items** \u2014 the consumer receives exactly `N` items.\n3. **No duplicates** \u2014 implicitly covered by the strict equality check.\n\n## Complete Test Code\n\n```c\n#include <pthread.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <assert.h>\n#include <stdatomic.h>\n\n/* Assume spsc_ring and its API from previous sections are included here:\n *   spsc_ring_init, spsc_ring_push, spsc_ring_pop, spsc_ring_is_empty,\n *   spsc_ring_is_full, spsc_ring_push_batch\n */\n\n#define TOTAL_ITEMS   1000000\n#define BATCH_SIZE    64\n\n/* \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n *  Shared test state\n * \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500 */\nstatic spsc_ring ring;\nstatic atomic_int  producer_done"
+    },
+    {
+      "turn": 5,
+      "tokens": 260,
+      "tok_s": 3.84,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0061,
+        "reasons": []
+      },
+      "text": "# Three Critical Edge Cases: ARM64 \u2194 DSP Shared-Memory Ring Buffer\n\n## 1. Weak Memory Model \u2014 Acquire/Release Are Not Enough Across Architectures\n\nARM64 uses a weak memory model where loads and stores can be **reordered** relative to each other, and even same-address accesses may not be globally ordered without explicit barriers. A DSP (e.g., TI C6x, DSP5680xx, or a soft-core RISC-V) may have an even weaker or *completely different* memory model.\n\n**The risk:** Your `memory_order_acquire` on the consumer's load of `tail` and `memory_order_release` on the producer's store of `tail` guarantee ordering *within* each core, but they say nothing about **cross-architecture visibility**. If the DSP's store to shared memory doesn't propagate to ARM64's cache coherency domain (or vice versa), the consumer may read stale data indefinitely.\n\n**What to do:**\n- Verify the interconnect provides **cache coherency** between the two domains. If it does not (common with DMA-based shared SRAM), you need explicit cache maintenance: the producer must **clean** (flush) its cache lines before updating `tail"
+    }
+  ],
+  "status": {
+    "ok": true,
+    "loaded": true,
+    "loading": false,
+    "busy": false,
+    "mode": "4bit",
+    "mtp": false,
+    "mtp_accept": 0.0,
+    "npu_ready": true,
+    "standalone_npu": false,
+    "qsa_active": false,
+    "vision_ready": true,
+    "embed_bf16": false,
+    "engram_bf16": false,
+    "loop_available": false,
+    "loop_mode": "off",
+    "model_dir": "/data/local/tmp/qwen4",
+    "model_fp": "62b00b53",
+    "state_id": "",
+    "tok_s": 3.84,
+    "dense_ms": 83.79,
+    "moe_iow_ms": 28.07,
+    "moe_npu_ms": 39.29,
+    "pin_perf_cores": true,
+    "io_threads": 6,
+    "pos": 1488,
+    "max_seq": 131072,
+    "cache_hit": 85.4,
+    "mem_avail_mb": 1317,
+    "t1_slots": 1560,
+    "t2_slots": 1584,
+    "ram_slots": 3144,
+    "dflash2_ready": true,
+    "dflash2_verify_m": 5,
+    "dflash2_accept_pct": 33.4,
+    "exl3_active": false,
+    "kvswap_pages": 0,
+    "spec_hit_rate": 48.1,
+    "adp": "48/46/62/48"
+  },
+  "summary": {
+    "math_probe_pass": true,
+    "math_logic_pass": 18,
+    "math_logic_total": 20,
+    "math_logic_pct": 90.0,
+    "coding_pass": 20,
+    "coding_total": 20,
+    "coding_pct": 100.0,
+    "coding_literal_typos": 0,
+    "tool_json_pass": 8,
+    "tool_json_total": 10,
+    "tool_json_pct": 80.0,
+    "tool_mismatches": 0,
+    "multiturn_tokens": 1300,
+    "multiturn_loops": 0,
+    "avg_tok_s_math": 4.23,
+    "avg_tok_s_code": 4.63,
+    "cache_hit": 85.4,
+    "dflash2_accept_pct": 33.4,
+    "ram_slots": 3144,
+    "mem_avail_mb": 1317,
+    "kvswap_pages": 0,
+    "dense_ms": 83.79,
+    "moe_iow_ms": 28.07,
+    "moe_npu_ms": 39.29,
+    "math_rel_pct": 94.74,
+    "coding_rel_pct": 100.0,
+    "lambda_len": 1.0
+  }
+}

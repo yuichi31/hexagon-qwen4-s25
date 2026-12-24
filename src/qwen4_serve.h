@@ -62,6 +62,9 @@ typedef struct {
     int      oai_n_ids;
     int      oai_cap;
     double last_tok_s;
+    double last_dense_ms;
+    double last_moe_iow_ms;
+    double last_moe_npu_ms;
     double last_active_s;
     _Atomic int abort_gen;
     _Atomic int stop_server;
@@ -1735,6 +1738,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     uint8_t utf_buf[64];
     size_t utf_len = 0;
     int generated = 0;
+    double p_dense0 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
+    double p_iow0   = m->p_moe_io_wait_s;
+    double p_npu0   = m->p_moe_npu_s;
     double td0 = now_s();
 
     if (!atomic_load(&g_srv.abort_gen)) {
@@ -2157,6 +2163,11 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
 
     double dt = now_s() - td0;
     double tok_s = (generated > 1 && dt > 0.001) ? ((generated - 1) / dt) : (dt > 0.001 ? generated / dt : 0.0);
+    double p_denom = (generated > 1) ? (double)(generated - 1) : (generated > 0 ? (double)generated : 1.0);
+    double p_dense1 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
+    double last_dense_ms   = (p_dense1 - p_dense0) * 1000.0 / p_denom;
+    double last_moe_iow_ms = (m->p_moe_io_wait_s - p_iow0) * 1000.0 / p_denom;
+    double last_moe_npu_ms = (m->p_moe_npu_s - p_npu0) * 1000.0 / p_denom;
 
     pthread_mutex_lock(&g_srv.mu);
     int discard_deleted = g_srv.discard_running_state;
@@ -2213,6 +2224,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     g_srv.running_state_id[0] = 0;
     g_srv.discard_running_state = 0;
     g_srv.last_tok_s = tok_s;
+    g_srv.last_dense_ms = last_dense_ms;
+    g_srv.last_moe_iow_ms = last_moe_iow_ms;
+    g_srv.last_moe_npu_ms = last_moe_npu_ms;
     g_srv.last_active_s = now_s();
     g_srv.busy = 0;
     g_srv.busy_kind = 0;
@@ -2487,6 +2501,9 @@ static void *client_thread(void *arg) {
         int loop_available = loaded ? g_srv.model.loop.loaded : (access(lpath, R_OK) == 0);
         int loop_mode = loop_available ? g_srv.loop_mode : Q4_LOOP_OFF;
         double lts = g_srv.last_tok_s;
+        double l_dense_ms = g_srv.last_dense_ms;
+        double l_iow_ms   = g_srv.last_moe_iow_ms;
+        double l_npu_ms   = g_srv.last_moe_npu_ms;
         int t1_slots = loaded ? g_srv.model.experts.n_tier1 : 0;
         int t2_slots = loaded ? (g_srv.model.experts.n_slots - g_srv.model.experts.n_tier1) : 0;
         if (t2_slots < 0) t2_slots = 0;
@@ -2522,14 +2539,16 @@ static void *client_thread(void *arg) {
 
         char dir_esc[512];
         json_escape_str(cur_dir, dir_esc, sizeof(dir_esc));
-        char js[1920];
+        char js[2048];
         snprintf(js, sizeof(js),
             "{\"ok\":true,\"loaded\":%s,\"loading\":%s,\"busy\":%s,\"mode\":\"%s\",\"mtp\":%s,"
             "\"mtp_accept\":%.1f,\"npu_ready\":%s,\"standalone_npu\":%s,\"qsa_active\":%s,\"vision_ready\":%s,"
             "\"embed_bf16\":%s,\"engram_bf16\":%s,"
             "\"loop_available\":%s,\"loop_mode\":\"%s\","
             "\"model_dir\":\"%s\",\"model_fp\":\"%08x\","
-            "\"state_id\":\"%s\",\"tok_s\":%.2f,\"pos\":%d,\"max_seq\":%d,\"cache_hit\":%.1f,\"mem_avail_mb\":%ld,"
+            "\"state_id\":\"%s\",\"tok_s\":%.2f,\"dense_ms\":%.2f,\"moe_iow_ms\":%.2f,\"moe_npu_ms\":%.2f,"
+            "\"pin_perf_cores\":%s,\"io_threads\":%d,"
+            "\"pos\":%d,\"max_seq\":%d,\"cache_hit\":%.1f,\"mem_avail_mb\":%ld,"
             "\"t1_slots\":%d,\"t2_slots\":%d,\"ram_slots\":%d,\"dflash2_ready\":%s,\"dflash2_verify_m\":%d,\"dflash2_accept_pct\":%.1f,\"exl3_active\":%s,\"kvswap_pages\":%d,\"spec_hit_rate\":%.1f,\"adp\":\"%s\"}",
             loaded ? "true" : "false", loading ? "true" : "false", busy ? "true" : "false",
             is_q4 ? "4bit" : "8bit", mtp_on ? "true" : "false",
@@ -2538,7 +2557,9 @@ static void *client_thread(void *arg) {
             emb_bf16 ? "true" : "false", eng_bf16 ? "true" : "false",
             loop_available ? "true" : "false", q4_loop_mode_str(loop_mode),
             dir_esc, cur_fp,
-            st_id, lts, pos, g_srv.max_seq, hit_pct, get_mem_avail_mb(),
+            st_id, lts, l_dense_ms, l_iow_ms, l_npu_ms,
+            (g_pin_perf_cores == 1) ? "true" : "false", g_io_threads,
+            pos, g_srv.max_seq, hit_pct, get_mem_avail_mb(),
             t1_slots, t2_slots, ram_slots, df2_ready ? "true" : "false", df2_vm, df2_acc,
             exl3_active ? "true" : "false", kvswap_pages, spec_hit_rate, adp_str);
         send_json_resp(cfd, 200, js);
@@ -3009,6 +3030,8 @@ HEXA_JNI_FN(startServerNative)(JNIEnv *env, jclass cls,
     const char *st_dir = jStateDir ? (*env)->GetStringUTFChars(env, jStateDir, NULL) : m_dir;
 
     snprintf(g_npu_skel_dir, sizeof(g_npu_skel_dir), "%s", s_dir);
+    g_pin_perf_cores = 1;
+    q4_pin_perf_cores_if_enabled();
     int rc = run_http_server_cfg((int)port, m_dir, "qwen4_dense_q4.bin", st_dir,
                                  6, 2048, 131072, 1, 0, 1, 1280, 3, 1, 1, 1);
 

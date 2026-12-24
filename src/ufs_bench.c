@@ -105,11 +105,13 @@ int main(int argc, char **argv) {
     size_t file_mb = 512;
     int dram_threads = 0;
     int keep_file = 0;
+    int q3_sweep = 0;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--file") == 0 && i + 1 < argc) { path = argv[++i]; keep_file = 1; }
         else if (strcmp(argv[i], "--size-mb") == 0 && i + 1 < argc) file_mb = (size_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--concurrent-dram-threads") == 0 && i + 1 < argc) dram_threads = atoi(argv[++i]);
         else if (strcmp(argv[i], "--keep") == 0) keep_file = 1;
+        else if (strcmp(argv[i], "--q3-sweep") == 0) q3_sweep = 1;
     }
 
     if (!keep_file || access(path, R_OK) != 0) {
@@ -154,6 +156,17 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (q3_sweep) {
+        const size_t q3_chunk = 1376256u; /* exact Q4_Q3_SLAB_BYTES = 336 * 4096 */
+        const int tlist[] = { 1, 2, 3, 4, 6, 8 };
+        printf("=== UFS 4.0 Q3_g64 RANDOM EXPERT (1344 KB = 1,376,256 B) QD SWEEP ===\n");
+        for (int ti = 0; ti < 6; ti++) {
+            int nt = tlist[ti];
+            int per_t = 120 / nt;
+            if (per_t < 20) per_t = 20;
+            run_bench(path, 1, q3_chunk, nt, per_t);
+        }
+    } else {
     printf("=== UFS 4.0 RANDOM EXPERT (1728 KB = Q4_0 1.77MB) READS ===\n");
     run_bench(path, 1, 1728 * 1024, 1, 48);
     run_bench(path, 1, 1728 * 1024, 4, 24);
@@ -173,6 +186,7 @@ int main(int argc, char **argv) {
     printf("\n=== UFS 4.0 RANDOM ENGRAM (4 KB) READS ===\n");
     run_bench(path, 1, 4096, 1, 2000);
     run_bench(path, 1, 4096, 8, 500);
+    }
 
     if (dram_threads > 0 && dram_buf) {
         g_dram_stop = 1;
