@@ -378,6 +378,7 @@ static void cpu_pool_destroy(cpu_pool_t *p) {
 /* ---------------- Hexagon NPU v2.1 Context (Android & Linux aarch64, Linux port by @mingyeye MIT) ---------------- */
 #ifdef Q4_HAS_HEXAGON_NPU
 #define CDSP_DOMAIN_ID 3
+#define DSPRPC_CONTROL_LATENCY 1
 #define DSPRPC_CONTROL_UNSIGNED_MODULE 2
 #define NPU_MAX_CHUNKS 32
 
@@ -386,6 +387,7 @@ typedef uint64_t remote_handle64;
 typedef struct { void *pv; size_t nLen; } remote_buf;
 typedef struct { int fd; uint32_t offset; } remote_dma_handle;
 typedef union { remote_buf buf; remote_handle h; remote_handle64 h64; remote_dma_handle dma; } remote_arg;
+struct remote_rpc_control_latency { uint32_t enable; uint32_t latency; };
 struct remote_rpc_control_unsigned_module { int domain; int enable; };
 #define REMOTE_SCALARS_MAKEX(a,m,i,o,ni,no) \
     ((((uint32_t)(a)&7)<<29)|(((uint32_t)(m)&0x1f)<<24)|(((uint32_t)(i)&0xff)<<16)| \
@@ -555,6 +557,9 @@ static int npu_init(npu_ctx_t *npu, const char *skel_dir) {
 
     struct remote_rpc_control_unsigned_module umod = { CDSP_DOMAIN_ID, 1 };
     if (sess_ctrl(DSPRPC_CONTROL_UNSIGNED_MODULE, &umod, sizeof(umod)) != 0) return -2;
+    struct remote_rpc_control_latency lat = { 1u, 1000u };
+    int lat_rc = sess_ctrl(DSPRPC_CONTROL_LATENCY, &lat, sizeof(lat));
+    HEXA_LOG("[NPU] RPC_POLL_QOS latency=1000us rc=0x%x", lat_rc);
     const char *uri = "file:///libqwen4_skel.so?qwen4_skel_handle_invoke&_modver=1.0&_dom=cdsp";
     if (h_open(uri, &npu->handle) != 0) return -3;
 
@@ -583,6 +588,14 @@ static int npu_init(npu_ctx_t *npu, const char *skel_dir) {
              npu->ctrl_out[2], npu->ctrl_out[3], npu->io_va, skel_dir ? skel_dir : "");
     npu->enabled = 1;
     return 0;
+}
+
+static void npu_set_power(npu_ctx_t *npu, int turbo) {
+    if (!npu || !npu->enabled) return;
+    q4_npu_cmd_t cmd; memset(&cmd, 0, sizeof(cmd));
+    cmd.gemv.op = Q4_OP_SET_POWER;
+    cmd.gemv.in_dim = turbo ? 1u : 0u;
+    npu_dq_call(npu, &cmd, NULL, 0);
 }
 
 static void npu_shutdown(npu_ctx_t *npu) {

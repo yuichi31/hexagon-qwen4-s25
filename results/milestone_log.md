@@ -86,3 +86,34 @@ Locked **`--io-threads 6`** (+29% over `QD=4`, +10% over `QD=3` under 4T DRAM co
 | **M1** (`--pin-perf-cores --io-threads 6`) | `8.34` cold / `6.10` / `5.71` | `32.4 → 59.8` (`83.8` @ 30m) | `20.9–35.1` | `7.5–39.3` | `79.7–85.4%` | `3,144` | `88` | `0` | PASS / `18/20` / `20/20` (0 typos) / `8/10` / `0` loops |
 | **M2** (`--t2-mb 3328 --spec-p 3`, QSA bypass, `MoE-CORE`) | **`7.03` probe** / `4.32` / `4.78` (quick) | `51.4–90.8` | `45.0–57.0` | `16.4` | **`88.7–91.1%`** | **`3,768` (`+624`!)** | **`88`** | **`0`** | **PASS (`72 km/h`)** / `3/4` (quick) / **`4/4` (0 typos)** / **`3/3` (100%)** / `0` loops |
 
+---
+
+## M3 — Dual-PD & HMX Probes, Hexagon v79 Power Control Plane, 6-Core Fused GDN Conv1d & Dense Offload Ablation
+
+### 1. Silicon & Toolchain Probes
+- **Probe A (`--dual-pd` on One UI 8):** Added `--dual-pd` to [test_v79_verify.c](file:///c:/Users/Huang%20Yun%20Qi/Desktop/qwen4s25p/hexagon-qwen4-s25/src/test_v79_verify.c) (Session 0 + Session 1 `&_session=1` with 64 MB `rpcmem_alloc(25, 1, ...)` + `fastrpc_mmap`). Result on S25+ (`SM_S936B`): **`DUAL_PD_PROBE: FAIL open_s1 rc=0xffffffff`** (Session 0 OK; Session 1 denied on One UI 8). Retain single-PD Tier-1 + Oryon Tier-2.
+- **Probe B (`-mhmx` on upstream LLVM 21.1.7):** Unsupported (`clang: error: unknown argument '-mhmx'; did you mean '-mhvx'?`). Hexagon v79 kernels remain pure 6×HVX-128B SIMD (`vrmpy`).
+
+### 2. Hexagon v79 Control Plane (`Q4_OP_SET_POWER = 18` + `RPC_POLL_QOS`)
+- Added `Q4_OP_SET_POWER = 18` in `src/q4_npu_cmd.h`, refactored `set_turbo_power()` → `set_power_mode(int turbo)` in `src/qwen4_skel.c` (MAX turbo during active inference, NOM/idle between requests), wired `DSPRPC_CONTROL_LATENCY(1, 1000us)` in `src/qwen4_engine.c` (logged `rc=0xe`, non-fatal), and called `npu_set_power` across `src/qwen4_serve.h` (chat SSE + title gen) and `src/qwen4_openai.h`.
+- Built via `scripts/build_all.ps1`: `libqwen4_skel.so` (`185,928 B`, **`HVX_VMEM_R29 = 88 <= 91`**), `qwen4_android` (`625,144 B`), `libhexa_engine.so` (`624,696 B`).
+
+### 3. Isolated Dense Offload & 6-Core GDN Conv1d Ablation (`src/qwen4_batch.h`, 6-Core Pinned, `io=6`, `spec-p=3`, `4,008` RAM Slots)
+- Partitioned `deltanet_batch_worker()` and `deltanet_wy_chunk64_worker()` by `hk` (`hk0=(Q4_LA_HK*tid)/nt, h0=hk0<<1`) so `can_fuse_conv` activates for `nt=6`, cutting `la_state` from `12.7 → 8.4 ms` (`-34%`).
+- Added `!m->experts.is_q3 && !m->experts.is_exl3` guard on `sh_pre_va` to eliminate wasted `JOB_MOE_B_GU` work in `Q3_g64`/`EXL3` modes.
+- Parity verified across all 5 configs: **100% identical `Gen IDs`** `[271,1206,1423,279,5289,4478,11,567,958,279,15346,14377]` and `first_tok=271 (logit=21.1087)`.
+
+| Config (`LAZ` / `OUT_FUSED` / `FAQ_PCT`) | `dense ms` | `hc ms` | `la_proj ms` | `la_state ms` | `fa_proj ms` | `decode tok/s` | Decision |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| `0 / 0 / 75` (M2 base) | `69.7` | `20.3` | `26.8` | `12.7` | `8.4` | `3.21` | Baseline |
+| **`0 / 0 / 100`** | **`62.3` (`-10.6%`)** | **`18.9`** | **`24.7`** | **`8.4`** | `9.2` | **`3.94` (`+22.7%`)** | **LOCKED DEFAULT** |
+| `1 / 0 / 75` (`Q4_LAZ_NPU=1`) | `85.2` | `21.4` | `44.2` (`+17.4`) | `9.3` | `9.2` | `3.57` | Default OFF (starves CPU) |
+| `0 / 1 / 75` (`Q4_OUT_FUSED=1`) | `75.9` | `36.6` (`+16.3`) | `23.1` | `8.2` | `7.2` | `3.69` | Default OFF (serializes DSP) |
+| `1 / 1 / 100` (all ON) | `94.5` | `36.8` | `39.7` | `8.2` | `8.9` | `3.35` | Default OFF |
+
+### 4. M3 10-Min Thermal Soak (`results/m3_thermal_soak.json`, 23 Turns / 684s, `thermal_prep` Restored)
+- Live `/v1/status` cold start: `tok_s=7.04`, `dense_ms=27.65`, `moe_iow_ms=47.81`, `moe_npu_ms=15.12`, `ram_slots=3,816` (`t1=1,560 + t2=2,256`), `cache_hit=90.3%`, `mem_avail_mb=751`, `kvswap_pages=0`, `pin_perf_cores=true`, `io_threads=6`.
+- Soak summary: `min1=6.29 tok/s`, `steady=4.65 tok/s` (`throttle_drop=26.0%`, down from M1's `33.4%`), `chat_avg=4.79`, `code_avg=4.83`, **`moe_iow_ms=14.2–19.6 ms`** steady (single `39.0 ms` spike at turn 12; ~40% lower than M1's `20.9–29.8 ms`), `end_cache_hit=89.9%`, `max_temp_c=70.6°C`, `peak_vmrss_mb=3,491 MB`, `min_mem_avail_mb=956 MB`, `max_kvswap_pages=0`.
+- **Stack 1 Exit Gate note:** `eval_quality_gate.py` passed `probe (72 km/h, 112 tok)`, `m01 (888)`, and `m02 (121)` before `R5CY204B9GB` disconnected from ADB. Full exit gate re-run queued for device reconnect.
+
+

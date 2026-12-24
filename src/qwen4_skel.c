@@ -4706,6 +4706,8 @@ static void ensure_hvx_pool(int prio) {
     g_pool_up = 1;
 }
 
+static int set_power_mode(int turbo);
+
 /* ---------------- Main dspqueue Command Dispatch Loop ---------------- */
 static void dsp_queue_loop(void *arg) {
     (void)arg;
@@ -4746,6 +4748,8 @@ static void dsp_queue_loop(void *arg) {
         if (cmd.hdr.op == Q4_OP_STOP) {
             dspqueue_write(g_dq, Q4_DQ_PKT_MESSAGE, 0, 0, sizeof(resp), (const uint8_t *)&resp, Q4_DQ_TIMEOUT_NONE);
             break;
+        } else if (cmd.hdr.op == Q4_OP_SET_POWER) {
+            resp.status = set_power_mode(cmd.gemv.in_dim ? 1 : 0);
         } else if (cmd.hdr.op == Q4_OP_Q8_GEMV && g_io_base) {
             g_cur_gemv = cmd.gemv;
             const float *x = (const float *)(g_io_base + g_cur_gemv.x_off);
@@ -5213,30 +5217,35 @@ static void dsp_queue_loop(void *arg) {
     if (qurt_thread_exit) qurt_thread_exit(0);
 }
 
-/* ---------------- Power Lock (Verified 2.11 GHz + 37.1 GB/s) ---------------- */
-static int set_turbo_power(void) {
+/* ---------------- Power Lock (MAX 2.11 GHz + 60 GB/s vs NOM/IDLE) ---------------- */
+static int set_power_mode(int turbo) {
     if (!HAP_power_set) return -999;
     uint8_t req[128] __attribute__((aligned(8)));
 
     for (int i = 0; i < 128; i++) req[i] = 0;
     req[0x00] = 0x0c;
     req[0x08] = 1; req[0x09] = 0;
-    req[0x10] = 1; req[0x14] = 7; req[0x15] = 7; req[0x16] = 7;
-    req[0x24] = 1; req[0x28] = 7; req[0x29] = 7; req[0x2a] = 7;
-    req[0x3c] = 1; req[0x40] = 7; req[0x41] = 7; req[0x42] = 7;
-    req[0x54] = 1; req[0x55] = 1;
+    uint8_t lvl = turbo ? 7 : 3;
+    req[0x10] = 1; req[0x14] = lvl; req[0x15] = lvl; req[0x16] = lvl;
+    req[0x24] = 1; req[0x28] = lvl; req[0x29] = lvl; req[0x2a] = lvl;
+    req[0x3c] = 1; req[0x40] = lvl; req[0x41] = lvl; req[0x42] = lvl;
+    req[0x54] = 1; req[0x55] = turbo ? 1 : 0;
     int rc1 = HAP_power_set(&g_pwr_ctx, req);
 
     for (int i = 0; i < 128; i++) req[i] = 0;
     req[0x00] = 0x01;
     req[0x08] = 1;
-    *(uint32_t *)(req + 0x0c) = 2000u;
-    *(uint32_t *)(req + 0x10) = 2000u;
+    *(uint32_t *)(req + 0x0c) = turbo ? 2000u : 100u;
+    *(uint32_t *)(req + 0x10) = turbo ? 2000u : 100u;
     req[0x14] = 1;
-    *(uint64_t *)(req + 0x18) = 60000000000ULL;
-    *(uint16_t *)(req + 0x20) = 100u;
+    *(uint64_t *)(req + 0x18) = turbo ? 60000000000ULL : 1000000000ULL;
+    *(uint16_t *)(req + 0x20) = turbo ? 100u : 20u;
     int rc2 = HAP_power_set(&g_pwr_ctx, req);
     return (rc2 == 0) ? rc1 : rc2;
+}
+
+static int set_turbo_power(void) {
+    return set_power_mode(1);
 }
 
 static int do_init(uint32_t sc, remote_arg *pra) {

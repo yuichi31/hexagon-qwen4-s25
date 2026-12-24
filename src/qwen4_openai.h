@@ -668,6 +668,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     }
     float *all_H = use_mtp ? (float *)malloc((size_t)n_tail * Q4_CD * sizeof(float)) : NULL;
     if (!all_H) use_mtp = 0;
+#ifdef Q4_HAS_HEXAGON_NPU
+    npu_set_power(&m->npu, 1);
+#endif
     q4_prefill_chunked_vis_multi_ex(m, prefill_ids, prefill_n, NULL, 0,
                                     g_srv.logits, all_H, n_tail,
                                     &g_srv.abort_gen, NULL, NULL);
@@ -1234,6 +1237,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     pthread_mutex_lock(&g_srv.mu);
     g_srv.last_tok_s = tok_s;
     g_srv.last_active_s = now_s();
+#ifdef Q4_HAS_HEXAGON_NPU
+    npu_set_power(&m->npu, 0);
+#endif
     g_srv.busy = 0;
     g_srv.busy_kind = 0;
     pthread_mutex_unlock(&g_srv.mu);

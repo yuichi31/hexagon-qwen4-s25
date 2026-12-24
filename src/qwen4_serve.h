@@ -1726,6 +1726,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     }
     float *all_H = use_mtp ? (float *)malloc((size_t)n_tail * Q4_CD * sizeof(float)) : NULL;
     if (!all_H) use_mtp = 0;
+#ifdef Q4_HAS_HEXAGON_NPU
+    npu_set_power(&m->npu, 1);
+#endif
     q4_prefill_chunked_vis_multi_ex(m, ids, n_ids, n_vis_imgs > 0 ? vis_inj : NULL, n_vis_imgs,
                                     g_srv.logits, all_H, n_tail,
                                     &g_srv.abort_gen,
@@ -2234,6 +2237,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     g_srv.last_moe_iow_ms = last_moe_iow_ms;
     g_srv.last_moe_npu_ms = last_moe_npu_ms;
     g_srv.last_active_s = now_s();
+#ifdef Q4_HAS_HEXAGON_NPU
+    npu_set_power(&m->npu, 0);
+#endif
     g_srv.busy = 0;
     g_srv.busy_kind = 0;
     int cur_pos = m->state.pos;
@@ -2342,6 +2348,9 @@ static void handle_title_req(int cfd, const char *body) {
     ids[n_ids++] = Q4_TOK_THINK_E;
 
     double t0 = now_s();
+#ifdef Q4_HAS_HEXAGON_NPU
+    npu_set_power(&m->npu, 1);
+#endif
     q4_prefill_chunked_vis(m, ids, n_ids, NULL, g_srv.logits, NULL, &g_srv.abort_gen, NULL, NULL);
 
     uint8_t raw[160];
@@ -2393,6 +2402,9 @@ static void handle_title_req(int cfd, const char *body) {
     }
     int live_pos = m->state.pos;
     g_srv.last_active_s = now_s();
+#ifdef Q4_HAS_HEXAGON_NPU
+    npu_set_power(&m->npu, 0);
+#endif
     g_srv.busy = 0;
     g_srv.busy_kind = 0;
     pthread_mutex_unlock(&g_srv.mu);

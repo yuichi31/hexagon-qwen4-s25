@@ -1990,12 +1990,12 @@ typedef struct {
 
 static void deltanet_batch_worker(int tid, int nt, void *vctx) {
     deltanet_batch_ctx_t *c = (deltanet_batch_ctx_t *)vctx;
-    int h0 = (Q4_LA_HV * tid) / nt, h1 = (Q4_LA_HV * (tid + 1)) / nt;
+    int hk0 = (Q4_LA_HK * tid) / nt, hk1 = (Q4_LA_HK * (tid + 1)) / nt;
+    int h0 = hk0 << 1, h1 = hk1 << 1;
     const int B = c->B;
 
     if (c->fused_conv) {
-        /* Disjoint Q/K heads [h0>>1, h1>>1) and V heads [h0, h1) -> 0 extra barrier, L1-hot conv1d + L2norm! */
-        int hk0 = h0 >> 1, hk1 = h1 >> 1;
+        /* Disjoint Q/K heads [hk0, hk1) and V heads [h0, h1) -> 0 extra barrier, L1-hot conv1d + L2norm! */
         const float q_scale = 1.0f / sqrtf((float)Q4_LA_DK);
         la_conv1d_range(c->lw->la_conv, c->cs, c->qkv_in, c->conv_all, c->sn, c->l, B,
                         hk0 * Q4_LA_DK, hk1 * Q4_LA_DK);
@@ -2303,11 +2303,11 @@ static inline float dn_dot_128(const float *a, const float *b) {
 
 static void deltanet_wy_chunk64_worker(int tid, int nt, void *vctx) {
     deltanet_batch_ctx_t *c = (deltanet_batch_ctx_t *)vctx;
-    int h0 = (Q4_LA_HV * tid) / nt, h1 = (Q4_LA_HV * (tid + 1)) / nt;
+    int hk0 = (Q4_LA_HK * tid) / nt, hk1 = (Q4_LA_HK * (tid + 1)) / nt;
+    int h0 = hk0 << 1, h1 = hk1 << 1;
     const int B = c->B;
 
     if (c->fused_conv) {
-        int hk0 = h0 >> 1, hk1 = h1 >> 1;
         const float q_scale = 1.0f / sqrtf((float)Q4_LA_DK);
         la_conv1d_range(c->lw->la_conv, c->cs, c->qkv_in, c->conv_all, NULL, c->l, B,
                         hk0 * Q4_LA_DK, hk1 * Q4_LA_DK);
@@ -2634,12 +2634,24 @@ static void run_linear_attn_batch_ex(q4_model_t *m, int l, const float *x_all, i
 #ifdef Q4_HAS_HEXAGON_NPU
     if (m->npu.enabled && m->npu.dense_npu && B >= 2 && B <= 6 && lw->la_qkv.w_va && lw->la_qkv.bits == 4) {
         static int s_laqkv_pct = -1;
+        static int s_laz_npu = -1;
         if (s_laqkv_pct < 0) {
             const char *ev = getenv("Q4_LAQKV_NPU_PCT");
             s_laqkv_pct = ev ? atoi(ev) : 85;
         }
+        if (s_laz_npu < 0) {
+            const char *ev = getenv("Q4_LAZ_NPU");
+            s_laz_npu = ev ? atoi(ev) : 0;
+        }
         int npu_r = q4_row_split_count(Q4_LA_QKV_DIM, s_laqkv_pct);
-        if (npu_r <= 0) {
+        if (s_laz_npu && lw->la_z.w_va && lw->la_z.bits == 4 && lw->la_z.in_dim == lw->la_qkv.in_dim &&
+            !getenv("Q4_LAQKV_NPU_PCT")) {
+            npu_submit_q4_gemm2(&m->npu, &lw->la_qkv, &lw->la_z, x_all, B);
+            quantize_x_batch(x_all, B, Q4_D, 64, xqs);
+            qmat_gemm_cpu_preq(&m->pool, &lw->la_a, x_all, xqs, B, a_all);
+            qmat_gemm_cpu_preq(&m->pool, &lw->la_b, x_all, xqs, B, b_all);
+            npu_finish_q4_gemm2(&m->npu, Q4_LA_QKV_DIM, Q4_LA_Z_DIM, B, qkv_all, z_all);
+        } else if (npu_r <= 0) {
             quantize_x_batch(x_all, B, Q4_D, 64, xqs);
             qmat_gemm_cpu_preq(&m->pool, &lw->la_qkv, x_all, xqs, B, qkv_all);
             qmat_gemm_cpu_preq(&m->pool, &lw->la_z, x_all, xqs, B, z_all);
@@ -2709,7 +2721,7 @@ static void run_linear_attn_batch_ex(q4_model_t *m, int l, const float *x_all, i
         S_out = m->state.la_S[l]; /* receives single post-B FP16 write */
     }
 
-    int can_fuse_conv = (m->pool.nt > 0 && (Q4_LA_HV % m->pool.nt) == 0 && ((Q4_LA_HV / m->pool.nt) & 1) == 0);
+    int can_fuse_conv = (m->pool.nt > 0 && m->pool.nt <= Q4_LA_HK);
     if (sn == NULL && B >= 16) {
         /* F3-3 Fast Path: Chunkwise WY DeltaNet (C=64) across full B=128 in 1 single barrier + 1 FP16 state write! */
         if (!can_fuse_conv) {
@@ -4043,7 +4055,7 @@ static void run_full_attn_batch_ex2(q4_model_t *m, int l, const float *x_all, in
         static int s_faq_pct = -1;
         if (s_faq_pct < 0) {
             const char *ev = getenv("Q4_FAQ_NPU_PCT");
-            s_faq_pct = ev ? atoi(ev) : 75;
+            s_faq_pct = ev ? atoi(ev) : 100;
         }
         const int fq_dim = Q4_FA_HQ * Q4_FA_HD * 2;
         int npu_r = q4_row_split_count(fq_dim, s_faq_pct);
@@ -5864,46 +5876,77 @@ static void q4_forward_batch_ex(q4_model_t *m, const int32_t *toks, int B,
                 }
             }
         }
-        if (!m->layers[l].is_full_attn) run_linear_attn_batch(m, l, x_in_all, B, y_sub, sn);
-        else run_full_attn_batch_ex(m, l, x_in_all, B, m->state.pos, pos3d, y_sub, sn);
-
-        for (int b = 0; b < B; b++) {
-            float *Hb = H_all + (size_t)b * Q4_CD;
-            const float *yb = y_sub + (size_t)b * Q4_D;
-            for (int s = 0; s < Q4_C; s++) {
-                float w = inj_all[b * Q4_C + s];
-                float *Hs = Hb + s * Q4_D;
-#if defined(__aarch64__)
-                float32x4_t vw = vdupq_n_f32(w);
-                for (int d = 0; d < Q4_D; d += 8) {
-                    vst1q_f32(Hs + d,     vfmaq_f32(vld1q_f32(Hs + d),     vw, vld1q_f32(yb + d)));
-                    vst1q_f32(Hs + d + 4, vfmaq_f32(vld1q_f32(Hs + d + 4), vw, vld1q_f32(yb + d + 4)));
-                }
-#else
-                for (int d = 0; d < Q4_D; d++) Hs[d] += w * yb[d];
-#endif
-            }
-        }
-
-        th0 = now_s();
-        uint32_t sh_pre_va = 0u;
+        int use_out_fused = 0;
 #ifdef Q4_HAS_HEXAGON_NPU
         {
-            static int s_sh_ovl = -1;
-            if (s_sh_ovl < 0) {
-                const char *ev = getenv("Q4_SH_OVERLAP");
-                s_sh_ovl = (ev && atoi(ev) == 0) ? 0 : 1;
+            static int s_out_fused = -1;
+            if (s_out_fused < 0) {
+                const char *ev = getenv("Q4_OUT_FUSED");
+                s_out_fused = ev ? atoi(ev) : 0;
             }
-            if (s_sh_ovl && m->npu.enabled && m->npu.dense_npu && m->experts.npu_backed &&
-                m->layers[l].sh_exp_va != 0u && m->layers[l].sh_exp_gate.group_size == 64 &&
-                B >= 2 && B <= 6) {
-                sh_pre_va = m->layers[l].sh_exp_va;
+            const qmat_t *om = m->layers[l].is_full_attn ? &m->layers[l].fa_o : &m->layers[l].la_out;
+            const hc_weights_t *mhc = &m->layers[l].mlp_hc;
+            if (s_out_fused && m->npu.enabled && m->npu.dense_npu && ds != NULL && B >= 2 && B <= 5 &&
+                om->w_va && om->bits == 4 && om->in_dim == 4096 &&
+                mhc->hc_norm_va && mhc->down.w_va && mhc->down.bits == 4 &&
+                mhc->up.w_va && mhc->up.bits == 4 && mhc->inject.w_va) {
+                use_out_fused = 1;
             }
         }
 #endif
-        hc_collapse_batch_ex(m, &m->layers[l].mlp_hc, H_all, B, Hn_all, x_in_all, inj_all, sh_pre_va);
-        m->p_hc_s += now_s() - th0;
-        m->dense_compute_s += now_s() - td0;
+        if (!m->layers[l].is_full_attn) run_linear_attn_batch_ex(m, l, x_in_all, B, y_sub, sn, use_out_fused);
+        else run_full_attn_batch_ex2(m, l, x_in_all, B, m->state.pos, pos3d, y_sub, sn, use_out_fused);
+
+        if (use_out_fused) {
+#ifdef Q4_HAS_HEXAGON_NPU
+            th0 = now_s();
+            const qmat_t *om = m->layers[l].is_full_attn ? &m->layers[l].fa_o : &m->layers[l].la_out;
+            const float *oin = m->layers[l].is_full_attn ? ds->o_in : ds->y_norm;
+            npu_run_out_res_hc_batch(&m->npu, om, &m->layers[l].mlp_hc, oin, H_all, inj_all, B,
+                                     x_in_all, inj_all, H_all);
+            m->p_hc_s += now_s() - th0;
+            m->dense_compute_s += now_s() - td0;
+#endif
+        } else {
+            for (int b = 0; b < B; b++) {
+                float *Hb = H_all + (size_t)b * Q4_CD;
+                const float *yb = y_sub + (size_t)b * Q4_D;
+                for (int s = 0; s < Q4_C; s++) {
+                    float w = inj_all[b * Q4_C + s];
+                    float *Hs = Hb + s * Q4_D;
+#if defined(__aarch64__)
+                    float32x4_t vw = vdupq_n_f32(w);
+                    for (int d = 0; d < Q4_D; d += 8) {
+                        vst1q_f32(Hs + d,     vfmaq_f32(vld1q_f32(Hs + d),     vw, vld1q_f32(yb + d)));
+                        vst1q_f32(Hs + d + 4, vfmaq_f32(vld1q_f32(Hs + d + 4), vw, vld1q_f32(yb + d + 4)));
+                    }
+#else
+                    for (int d = 0; d < Q4_D; d++) Hs[d] += w * yb[d];
+#endif
+                }
+            }
+
+            th0 = now_s();
+            uint32_t sh_pre_va = 0u;
+#ifdef Q4_HAS_HEXAGON_NPU
+            {
+                static int s_sh_ovl = -1;
+                if (s_sh_ovl < 0) {
+                    const char *ev = getenv("Q4_SH_OVERLAP");
+                    s_sh_ovl = (ev && atoi(ev) == 0) ? 0 : 1;
+                }
+                if (s_sh_ovl && m->npu.enabled && m->npu.dense_npu && m->experts.npu_backed &&
+                    !m->experts.is_q3 && !m->experts.is_exl3 &&
+                    m->layers[l].sh_exp_va != 0u && m->layers[l].sh_exp_gate.group_size == 64 &&
+                    B >= 2 && B <= 6) {
+                    sh_pre_va = m->layers[l].sh_exp_va;
+                }
+            }
+#endif
+            hc_collapse_batch_ex(m, &m->layers[l].mlp_hc, H_all, B, Hn_all, x_in_all, inj_all, sh_pre_va);
+            m->p_hc_s += now_s() - th0;
+            m->dense_compute_s += now_s() - td0;
+        }
 
         if (__builtin_expect(g_df2_tap_dst != NULL && (g_df2_tap_mode == 0 || g_df2_tap_mode == 1), 0)) {
             int ti = -1;

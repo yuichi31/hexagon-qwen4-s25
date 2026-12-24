@@ -30,6 +30,7 @@ enum q4_npu_op {
     Q4_OP_HC_COLLAPSE_LARGE = 15, /* F4-2: Large-batch VTCM Fused mHC (B=1..64, down+silu+up+collapse, 0 mv_all DMA!) */
     Q4_OP_MOE_EXL3_BATCH    = 16, /* Phase 3 Profile A-3b: Batched EXL3-MCG3 3.00b Tier-1 HIT MoE (B=1..6) */
     Q4_OP_MOE_Q3_BATCH      = 17, /* Linear Planar Q3_g64 MSE Tier-1 HIT MoE (B=1..6), optional Q4 sh_exp via Q4_MOE_EXP_IS_Q4 */
+    Q4_OP_SET_POWER         = 18, /* Dynamic power mode: cmd.gemv.in_dim = 1 (MAX/TURBO) or 0 (NOM/IDLE) */
     Q4_OP_STOP              = 99
 };
 

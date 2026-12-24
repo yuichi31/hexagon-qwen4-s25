@@ -80,7 +80,54 @@ static void cpu_ref_q4_g64(
     }
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+#ifndef HOST_UNIT_TEST
+    if (argc > 1 && strcmp(argv[1], "--dual-pd") == 0) {
+        void *lib = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW);
+        if (!lib) { printf("DUAL_PD_PROBE: FAIL dlopen=%s\n", dlerror()); return 1; }
+        int (*sess_ctrl)(uint32_t, void *, uint32_t) = dlsym(lib, "remote_session_control");
+        int (*h_open)(const char *, remote_handle64 *) = dlsym(lib, "remote_handle64_open");
+        int (*h_invoke)(remote_handle64, uint32_t, remote_arg *) = dlsym(lib, "remote_handle64_invoke");
+        int (*h_close)(remote_handle64) = dlsym(lib, "remote_handle64_close");
+        void (*rpcmem_init)(void) = dlsym(lib, "rpcmem_init");
+        void *(*rpcmem_alloc)(int, uint32_t, int) = dlsym(lib, "rpcmem_alloc");
+        void (*rpcmem_free)(void *) = dlsym(lib, "rpcmem_free");
+        int (*rpcmem_to_fd)(void *) = dlsym(lib, "rpcmem_to_fd");
+        int (*fastrpc_mmap)(int, int, void *, int, size_t, int) = dlsym(lib, "fastrpc_mmap");
+        int (*fastrpc_munmap)(int, int, void *, size_t) = dlsym(lib, "fastrpc_munmap");
+
+        struct remote_rpc_control_unsigned_module umod = { CDSP_DOMAIN_ID, 1 };
+        int rc = sess_ctrl ? sess_ctrl(DSPRPC_CONTROL_UNSIGNED_MODULE, &umod, sizeof(umod)) : -1;
+        if (rc != 0) { printf("DUAL_PD_PROBE: FAIL sess_ctrl rc=0x%x\n", rc); dlclose(lib); return 2; }
+
+        remote_handle64 h0 = 0, h1 = 0;
+        rc = h_open("file:///libtest_v79_verify_skel.so?test_v79_verify_skel_handle_invoke&_modver=1.0&_dom=cdsp", &h0);
+        if (rc != 0) { printf("DUAL_PD_PROBE: FAIL open_s0 rc=0x%x\n", rc); dlclose(lib); return 3; }
+
+        rc = h_open("file:///libtest_v79_verify_skel.so?test_v79_verify_skel_handle_invoke&_modver=1.0&_dom=cdsp&_session=1", &h1);
+        if (rc != 0) { printf("DUAL_PD_PROBE: FAIL open_s1 rc=0x%x\n", rc); h_close(h0); dlclose(lib); return 4; }
+
+        rpcmem_init();
+        size_t sz = 64u * 1024u * 1024u;
+        void *buf = rpcmem_alloc(25, 1, (int)sz);
+        if (!buf) { printf("DUAL_PD_PROBE: FAIL rpcmem_alloc\n"); h_close(h1); h_close(h0); dlclose(lib); return 5; }
+        int fd = rpcmem_to_fd(buf);
+        int mrc = fastrpc_mmap ? fastrpc_mmap(CDSP_DOMAIN_ID, fd, buf, 0, sz, 3) : -1;
+        int rc0 = h_invoke(h0, REMOTE_SCALARS_MAKE(0, 0, 0), NULL);
+        int rc1 = h_invoke(h1, REMOTE_SCALARS_MAKE(0, 0, 0), NULL);
+        printf("DUAL_PD_PROBE: mmap_rc=0x%x s0_rc=0x%x s1_rc=0x%x\n", mrc, rc0, rc1);
+        if (fastrpc_munmap && mrc == 0) fastrpc_munmap(CDSP_DOMAIN_ID, fd, buf, sz);
+        rpcmem_free(buf);
+        h_close(h1);
+        h_close(h0);
+        dlclose(lib);
+        if (mrc == 0 && rc0 == 0 && rc1 == 0) { printf("DUAL_PD_PROBE: PASS\n"); return 0; }
+        printf("DUAL_PD_PROBE: FAIL mrc=0x%x rc0=0x%x rc1=0x%x\n", mrc, rc0, rc1);
+        return 6;
+    }
+#else
+    (void)argc; (void)argv;
+#endif
     const int N = 512;
     const int K = 2048;
     const int ms[5] = { 1, 3, 4, 5, 6 };
