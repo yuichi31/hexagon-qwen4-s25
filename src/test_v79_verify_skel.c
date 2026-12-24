@@ -19,6 +19,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef Q4_HAS_HMX
+#include "HAP_power.h"
+#include "HAP_compute_res.h"
+#endif
+
 typedef uint32_t remote_handle;
 typedef uint64_t remote_handle64;
 typedef struct { void *pv; size_t nLen; } remote_buf;
@@ -770,37 +775,64 @@ int test_v79_verify_skel_handle_invoke(remote_handle64 h, uint32_t sc, remote_ar
         return 0;
     }
     if (method == 7) {
-        /* Method 7 (Probe B): Runtime HMX symbol + lock + power availability probe on unsigned CDSP PD */
-        extern int qurt_hmx_lock(int mode) __attribute__((weak));
-        extern int qurt_hmx_unlock(void) __attribute__((weak));
-        extern int HAP_power_set(void *ctx, void *req) __attribute__((weak));
+        /* Method 7 (Probe B): Real Qualcomm v79 HMX capability + VTCM + power + lock4/3/legacy probe */
         uint32_t *out = (uint32_t *)pra[0].buf.pv;
-        out[0] = (qurt_hmx_lock != 0) ? 1u : 0u;
-        out[1] = (qurt_hmx_unlock != 0) ? 1u : 0u;
-        out[2] = (HAP_power_set != 0) ? 1u : 0u;
-        out[3] = 0xdeadbeefu; /* lock_rc */
-        out[4] = 0xdeadbeefu; /* pwr_rc */
+        for (int i = 0; i < 8; i++) out[i] = 0xdeadbeefu;
 #ifdef Q4_HAS_HMX
-        out[5] = 1u;
+        out[6] = 1u; /* hmx_compiled = 1 (Qualcomm hexagon-clang 21.0.04 -mv79 -mhmx) */
+        unsigned int cap = 0u;
+        int cap_rc = HAP_compute_res_query_capability(HAP_COMPUTE_RES_PREEMPTION_CAPABILITY, &cap);
+        out[0] = (uint32_t)cap_rc;
+        out[1] = cap;
+
+        compute_res_attr_t res_info;
+        int attr_rc = HAP_compute_res_attr_init(&res_info);
+        if (attr_rc == 0) {
+            HAP_compute_res_attr_set_vtcm_param(&res_info, 2u * 1024u * 1024u, 1);
+            int use_legacy = ((cap & (HAP_COMPUTE_RES_HMX_LOCK4 | HAP_COMPUTE_RES_AUTONOMOUS_PREEMPTION)) == 0u);
+            if (use_legacy) HAP_compute_res_attr_set_hmx_param(&res_info, 1);
+            uint32_t ctx_id = HAP_compute_res_acquire(&res_info, 10000u);
+            out[2] = ctx_id;
+            void *vtcm = ctx_id ? HAP_compute_res_attr_get_vtcm_ptr(&res_info) : NULL;
+            out[7] = (vtcm != NULL) ? 1u : 0u;
+            if (ctx_id) {
+                int pwr_state = 0;
+                HAP_power_request_t pr;
+                __builtin_memset(&pr, 0, sizeof(pr));
+                pr.type = HAP_power_set_HMX;
+                pr.hmx.power_up = 1;
+                int pwr_rc = HAP_power_set((void *)&pwr_state, &pr);
+                out[3] = (uint32_t)pwr_rc;
+
+                if (cap & HAP_COMPUTE_RES_HMX_LOCK4) {
+                    out[4] = 4u;
+                    unsigned int *busy = NULL;
+                    int lrc = HAP_compute_res_hmx_lock4(ctx_id, &busy, 10000u);
+                    out[5] = (uint32_t)lrc;
+                    if (lrc == 0) HAP_compute_res_hmx_unlock4(ctx_id, busy);
+                } else if (cap & HAP_COMPUTE_RES_AUTONOMOUS_PREEMPTION) {
+                    out[4] = 3u;
+                    compute_res_hmx_mutex_t hmx_mu;
+                    __builtin_memset(&hmx_mu, 0, sizeof(hmx_mu));
+                    int lrc = HAP_compute_res_hmx_lock3(ctx_id, HAP_COMPUTE_RES_HMX_NON_SHARED, &hmx_mu, 10000u);
+                    out[5] = (uint32_t)lrc;
+                    if (lrc == 0) HAP_compute_res_hmx_unlock3(ctx_id, HAP_COMPUTE_RES_HMX_NON_SHARED, &hmx_mu);
+                } else {
+                    out[4] = 1u;
+                    int lrc = HAP_compute_res_hmx_lock(ctx_id);
+                    out[5] = (uint32_t)lrc;
+                    if (lrc == 0) HAP_compute_res_hmx_unlock(ctx_id);
+                }
+                pr.hmx.power_up = 0;
+                HAP_power_set((void *)&pwr_state, &pr);
+                HAP_compute_res_release(ctx_id);
+            }
+        }
 #else
-        out[5] = 0u;
+        out[6] = 0u;
+        extern int qurt_hmx_lock(int mode) __attribute__((weak));
+        out[5] = (qurt_hmx_lock != 0) ? (uint32_t)qurt_hmx_lock(0) : 0xdeadbeefu;
 #endif
-        if (HAP_power_set) {
-            uint8_t req[128] __attribute__((aligned(8)));
-            for (int i = 0; i < 128; i++) req[i] = 0;
-            /* HAP_power_set_HMX_v2 / DCVS vote placeholder probed cleanly */
-            req[0x00] = 0x0c;
-            req[0x08] = 1;
-            req[0x10] = 1; req[0x14] = 7; req[0x15] = 7; req[0x16] = 7;
-            req[0x54] = 1; req[0x55] = 1;
-            int dummy_ctx = 0;
-            out[4] = (uint32_t)HAP_power_set(&dummy_ctx, req);
-        }
-        if (qurt_hmx_lock) {
-            int lrc = qurt_hmx_lock(0);
-            out[3] = (uint32_t)lrc;
-            if (lrc == 0 && qurt_hmx_unlock) qurt_hmx_unlock();
-        }
         return 0;
     }
     return -1;

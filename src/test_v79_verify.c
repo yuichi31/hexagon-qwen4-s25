@@ -144,8 +144,8 @@ int main(int argc, char **argv) {
         memset(out, 0, 64);
         remote_arg ra[1] = { { .buf = { out, 32 } } };
         int rc = h_invoke(h, REMOTE_SCALARS_MAKE(7, 0, 1), ra);
-        printf("[HMX_PROBE] invoke_rc=0x%x has_lock_sym=%u has_unlock_sym=%u has_pwr_sym=%u lock_rc=0x%x pwr_rc=0x%x hmx_compiled=%u\n",
-               rc, out[0], out[1], out[2], out[3], out[4], out[5]);
+        printf("[HMX_PROBE] invoke_rc=0x%x cap_rc=0x%x cap_bits=0x%x ctx_id=0x%x vtcm_ok=%u hmx_pwr_rc=0x%x lock_api=%u lock_rc=0x%x hmx_compiled=%u\n",
+               rc, out[0], out[1], out[2], out[7], out[3], out[4], out[5], out[6]);
         rpcmem_free(out);
         h_close(h);
         dlclose(lib);

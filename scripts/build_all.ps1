@@ -20,7 +20,7 @@ $hexExtraFlags = @()
 $hexExtraObjs  = @()
 $hexTarget     = '--target=hexagon-unknown-none-elf'
 
-# Auto-detect Qualcomm Hexagon SDK 6.2+ (required for v79 -mhmx / qurt_hmx_asm.o)
+# Auto-detect Qualcomm Hexagon SDK 6.2+ (required for v79 -mhmx / qurt_hmx)
 $sdkCand = $null
 if ($HexagonSdk) {
     $sdkCand = $HexagonSdk
@@ -31,6 +31,16 @@ if ($HexagonSdk) {
         Where-Object { $_.Name -match '^6\.' } | Sort-Object Name -Descending | Select-Object -First 1
     if ($sdkDir) { $sdkCand = $sdkDir.FullName }
 }
+if (-not $sdkCand) {
+    $deskMatch = Get-ChildItem (Join-Path $env:USERPROFILE 'Desktop') -Directory -Filter 'Hexagon_SDK*' -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1
+    if ($deskMatch) {
+        $inner = Get-ChildItem (Join-Path $deskMatch.FullName 'Hexagon_SDK') -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^6\.' } | Sort-Object Name -Descending | Select-Object -First 1
+        if ($inner) { $sdkCand = $inner.FullName }
+    }
+}
+$hexIncFlags = @()
 if ($sdkCand) {
     $qClang = Get-ChildItem (Join-Path $sdkCand 'tools\HEXAGON_Tools') -Recurse -Filter 'hexagon-clang.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($qClang) {
@@ -41,7 +51,13 @@ if ($sdkCand) {
             $hexClang = $qClang.FullName
             if (Test-Path $qDump) { $hexDump = $qDump }
             $hexTarget = ''
-            $hexExtraFlags += @('-mhmx', '-DQ4_HAS_HMX')
+            $hexExtraFlags += @('-mv79', '-mhmx', '-DQ4_HAS_HMX')
+            $hexIncFlags += @(
+                '-I', (Join-Path $sdkCand 'incs'),
+                '-I', (Join-Path $sdkCand 'incs\stddef'),
+                '-I', (Join-Path $sdkCand 'rtos\qurt\computev79\include\qurt'),
+                '-I', (Join-Path $sdkCand 'rtos\qurt\computev79\include\posix')
+            )
             $hmxAsm = Get-ChildItem $sdkCand -Recurse -Filter 'qurt_hmx_asm.o' -ErrorAction SilentlyContinue |
                 Where-Object { $_.FullName -match 'v79|v75|v73' } | Select-Object -First 1
             if ($hmxAsm) { $hexExtraObjs += $hmxAsm.FullName }
@@ -91,8 +107,8 @@ if (-not $SkipSkel) {
     Write-Output "=== Building Hexagon v79 skeleton ($(if ($UseHmx) { 'Qualcomm HMX' } else { 'native Windows clang HVX' })) ==="
     $env:PATH = "$clangDir;$env:PATH"
     $cArgs = @()
-    if ($hexTarget) { $cArgs += $hexTarget }
-    $cArgs += @('-mcpu=hexagonv79', '-mhvx', '-mhvx-length=128b', '-mhvx-ieee-fp') + $hexExtraFlags + @(
+    if ($hexTarget) { $cArgs += $hexTarget; $cArgs += '-mcpu=hexagonv79' }
+    $cArgs += @('-mhvx', '-mhvx-length=128b', '-mhvx-ieee-fp') + $hexExtraFlags + $hexIncFlags + @(
         '-O3', '-fPIC', '-ffreestanding', '-fno-builtin',
         '-include', 'src/hexagon_v79_qf32_compat.h',
         '-Wall', '-Wextra', '-c', 'src/qwen4_skel.c', '-o', 'build/qwen4_skel.o'
@@ -113,8 +129,8 @@ if (-not $SkipSkel) {
 if ($BuildVerify) {
     Write-Output "=== Building Hexagon v79 verify harness (Methods 0..7) ==="
     $vArgs = @()
-    if ($hexTarget) { $vArgs += $hexTarget }
-    $vArgs += @('-mcpu=hexagonv79', '-mhvx', '-mhvx-length=128b', '-mhvx-ieee-fp') + $hexExtraFlags + @(
+    if ($hexTarget) { $vArgs += $hexTarget; $vArgs += '-mcpu=hexagonv79' }
+    $vArgs += @('-mhvx', '-mhvx-length=128b', '-mhvx-ieee-fp') + $hexExtraFlags + $hexIncFlags + @(
         '-O3', '-fPIC', '-ffreestanding', '-fno-builtin',
         '-include', 'src/hexagon_v79_qf32_compat.h',
         '-Wall', '-Wextra', '-c', 'src/test_v79_verify_skel.c', '-o', 'build/test_v79_verify_skel.o'
