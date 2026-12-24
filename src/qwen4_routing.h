@@ -183,7 +183,9 @@ static inline void q4_route_select_token(
     int tail_ram_only = (cfg && cfg->spec_tail_ram_only && B >= 4 && tok_pos_in_batch >= 3);
     if (tail_ram_only && is_resident) {
         int n_res_avail = 0;
-        for (int i = 0; i < Q4_N_EXPERTS; i++) if (!picked[i] && is_resident[i]) n_res_avail++;
+        for (int i = 0; i < Q4_N_EXPERTS; i++) {
+            if (!picked[i] && is_resident[i] && raw_logits[i] >= z_top32) n_res_avail++;
+        }
         if (sel_k + n_res_avail < min_k) tail_ram_only = 0; /* safety fallback */
     }
 
@@ -195,7 +197,7 @@ static inline void q4_route_select_token(
         float best_score = -1e30f;
         for (int i = 0; i < Q4_N_EXPERTS; i++) {
             if (picked[i]) continue;
-            if (tail_ram_only && is_resident && !is_resident[i]) continue;
+            if (tail_ram_only && is_resident && (!is_resident[i] || raw_logits[i] < z_top32)) continue;
             float sc = raw_logits[i];
             if (use_cecar && is_resident[i] && raw_logits[i] >= z_top32) {
                 float f_norm = freq ? ((float)freq[i] * (1.0f / 255.0f)) : 0.5f;
@@ -371,7 +373,8 @@ static inline int q4_evict_choose_m(
     const q4_routing_cfg_t *cfg
 ) {
     int cur_m = 3;
-    if (ema_accept >= 0.78f && max_m >= 5) cur_m = 5;
+    if (ema_accept >= 0.90f && max_m >= 6) cur_m = 6;
+    else if (ema_accept >= 0.85f && max_m >= 5) cur_m = 5;
     else if (ema_accept >= 0.68f && max_m >= 4) cur_m = 4;
     if (cur_m > max_m) cur_m = max_m;
 

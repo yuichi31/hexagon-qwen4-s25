@@ -163,6 +163,7 @@ static int oai_parse_tool_call_json(const char *raw, oai_sb_t *name_out, oai_sb_
     const char *p = strchr(raw, '{');
     if (p) {
         const char *nv = json_find_top_val(p, "name");
+        if (!nv) nv = json_find_top_val(p, "function");
         if (nv && *nv == '"') {
             oai_json_decode_str(nv, name_out);
             if (name_out->buf && name_out->len > 0) {
@@ -706,6 +707,16 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     int n_tcs = 0;
 
     double p_dense0 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
+    double p_hc0    = m->p_hc_s;
+    double p_lap0   = m->p_la_proj_s;
+    double p_las0   = m->p_la_state_s;
+    double p_fap0   = m->p_fa_proj_s;
+    double p_faa0   = m->p_fa_attn_s;
+    double p_rtr0   = m->p_router_s;
+    double p_sh0    = m->p_sh_exp_s;
+    double p_ple0   = m->ple_io_s;
+    double p_lmh0   = m->lm_head_s;
+    double p_draft_s = 0.0;
     double p_iow0   = m->p_moe_io_wait_s;
     double p_t2c0   = m->p_moe_t2_comp_s;
     double p_npu0   = m->p_moe_npu_s;
@@ -826,7 +837,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
                 if (cur_m < 2) cur_m = 2;
 
                 int32_t draft_toks[Q4_DFLASH2_MAX_M], vtoks[Q4_DFLASH2_MAX_M];
+                double t_dr0 = now_s();
                 int n_draft = q4_dflash2_draft_block(&g_srv.df2, m, tok, cur_m, draft_logits, draft_toks);
+                p_draft_s += now_s() - t_dr0;
                 vtoks[0] = tok;
                 for (int k = 0; k < n_draft; k++) vtoks[k + 1] = draft_toks[k];
                 int B = n_draft + 1;
@@ -889,7 +902,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
                 if (n_commit < B) {
                     q4_mtp_restore_snap(&m->state, m->layers, &m->pool, &g_srv.df2.snaps, n_commit - 1, base_pos + n_commit);
                 }
+                double t_in0 = now_s();
                 q4_dflash2_ingest_ctx(&g_srv.df2, m, g_srv.df2.tap_buf, n_commit, base_kv_pos);
+                p_draft_s += now_s() - t_in0;
                 g_srv.df2.rounds++;
                 g_srv.df2.total_drafts += (uint64_t)n_draft;
                 g_srv.df2.total_accepted += (uint64_t)n_acc;
@@ -1261,6 +1276,17 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     g_srv.last_moe_iow_ms = (m->p_moe_io_wait_s - p_iow0) * 1000.0 / p_denom;
     g_srv.last_moe_t2c_ms = (m->p_moe_t2_comp_s - p_t2c0) * 1000.0 / p_denom;
     g_srv.last_moe_npu_ms = (m->p_moe_npu_s - p_npu0) * 1000.0 / p_denom;
+    g_srv.last_lm_head_ms = (m->lm_head_s - p_lmh0) * 1000.0 / p_denom;
+    g_srv.last_draft_ms   = p_draft_s * 1000.0 / p_denom;
+    g_srv.last_hc_ms      = (m->p_hc_s - p_hc0) * 1000.0 / p_denom;
+    g_srv.last_la_proj_ms = (m->p_la_proj_s - p_lap0) * 1000.0 / p_denom;
+    g_srv.last_la_state_ms= (m->p_la_state_s - p_las0) * 1000.0 / p_denom;
+    g_srv.last_fa_proj_ms = (m->p_fa_proj_s - p_fap0) * 1000.0 / p_denom;
+    g_srv.last_fa_attn_ms = (m->p_fa_attn_s - p_faa0) * 1000.0 / p_denom;
+    g_srv.last_router_ms  = (m->p_router_s - p_rtr0) * 1000.0 / p_denom;
+    g_srv.last_sh_exp_ms  = (m->p_sh_exp_s - p_sh0) * 1000.0 / p_denom;
+    g_srv.last_ple_ms     = (m->ple_io_s - p_ple0) * 1000.0 / p_denom;
+    g_srv.last_other_ms   = (decode_s * 1000.0 / p_denom) - (g_srv.last_dense_ms + g_srv.last_moe_npu_ms + g_srv.last_moe_t2c_ms + g_srv.last_moe_iow_ms + g_srv.last_lm_head_ms + g_srv.last_draft_ms + g_srv.last_router_ms + g_srv.last_sh_exp_ms + g_srv.last_ple_ms);
     {
         uint64_t df2_dd = g_srv.df2.total_drafts - df2_d0;
         uint64_t df2_da = g_srv.df2.total_accepted - df2_a0;

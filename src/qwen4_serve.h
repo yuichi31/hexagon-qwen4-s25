@@ -67,6 +67,17 @@ typedef struct {
     double last_moe_iow_ms;
     double last_moe_t2c_ms;
     double last_moe_npu_ms;
+    double last_lm_head_ms;
+    double last_draft_ms;
+    double last_la_state_ms;
+    double last_hc_ms;
+    double last_la_proj_ms;
+    double last_fa_proj_ms;
+    double last_fa_attn_ms;
+    double last_router_ms;
+    double last_sh_exp_ms;
+    double last_ple_ms;
+    double last_other_ms;
     double last_df2_accept_pct;
     double last_active_s;
     _Atomic int abort_gen;
@@ -647,12 +658,23 @@ static int srv_ensure_loaded_locked(void) {
         g_srv.model.t2_mem_floor_mb = g_srv.standalone_npu ? 950 : 620;
         snprintf(g_srv.model.kvswap_dir, sizeof(g_srv.model.kvswap_dir), "%s", g_srv.state_dir);
         if (g_srv.df2_wanted) {
-            int max_vm = (g_srv.df2_verify_m >= 5) ? g_srv.df2_verify_m : 5;
+            int max_vm = (g_srv.df2_verify_m >= 6) ? g_srv.df2_verify_m : 6;
             df2_rc = q4_dflash2_load(&g_srv.df2, &g_srv.model, g_srv.dir, max_vm);
             if (df2_rc == 0) {
                 g_srv.df2.tap_mode = g_srv.df2_tap_mode;
                 g_df2_tap_mode     = g_srv.df2_tap_mode;
                 g_srv.df2.verify_m = g_srv.df2_verify_m;
+            }
+        }
+        if (g_cli_csv_decode) {
+            char cpath[512];
+            snprintf(cpath, sizeof(cpath), "%s/qwen4_csv_centroids.bin", g_srv.dir);
+            if (q4_csv_load(&g_srv.model.csv, cpath) == 0) {
+                g_srv.model.csv_enabled = 1;
+                g_srv.model.csv_verify = 0;
+                HEXA_LOG("[HEXA-SRV] CSV-Decode enabled (%s, V=%d, C=%d)", cpath, g_srv.model.csv.vocab_n, g_srv.model.csv.n_clusters);
+            } else {
+                HEXA_LOG("[HEXA-SRV] WARN: CSV-Decode requested but failed to load %s", cpath);
             }
         }
         if (!g_srv.df2.enabled) {
@@ -1784,6 +1806,16 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     size_t utf_len = 0;
     int generated = 0;
     double p_dense0 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
+    double p_hc0    = m->p_hc_s;
+    double p_lap0   = m->p_la_proj_s;
+    double p_las0   = m->p_la_state_s;
+    double p_fap0   = m->p_fa_proj_s;
+    double p_faa0   = m->p_fa_attn_s;
+    double p_rtr0   = m->p_router_s;
+    double p_sh0    = m->p_sh_exp_s;
+    double p_ple0   = m->ple_io_s;
+    double p_lmh0   = m->lm_head_s;
+    double p_draft_s = 0.0;
     double p_iow0   = m->p_moe_io_wait_s;
     double p_t2c0   = m->p_moe_t2_comp_s;
     double p_npu0   = m->p_moe_npu_s;
@@ -1858,7 +1890,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
                 if (cur_m < 2) cur_m = 2;
 
                 int32_t draft_toks[Q4_DFLASH2_MAX_M], vtoks[Q4_DFLASH2_MAX_M];
+                double t_dr0 = now_s();
                 int n_draft = q4_dflash2_draft_block(&g_srv.df2, m, tok, cur_m, draft_logits, draft_toks);
+                p_draft_s += now_s() - t_dr0;
                 vtoks[0] = tok;
                 for (int k = 0; k < n_draft; k++) vtoks[k + 1] = draft_toks[k];
                 int B = n_draft + 1;
@@ -1921,7 +1955,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
                 if (n_commit < B) {
                     q4_mtp_restore_snap(&m->state, m->layers, &m->pool, &g_srv.df2.snaps, n_commit - 1, base_pos + n_commit);
                 }
+                double t_in0 = now_s();
                 q4_dflash2_ingest_ctx(&g_srv.df2, m, g_srv.df2.tap_buf, n_commit, base_kv_pos);
+                p_draft_s += now_s() - t_in0;
                 g_srv.df2.rounds++;
                 g_srv.df2.total_drafts += (uint64_t)n_draft;
                 g_srv.df2.total_accepted += (uint64_t)n_acc;
@@ -2227,6 +2263,17 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     double last_moe_iow_ms = (m->p_moe_io_wait_s - p_iow0) * 1000.0 / p_denom;
     double last_moe_t2c_ms = (m->p_moe_t2_comp_s - p_t2c0) * 1000.0 / p_denom;
     double last_moe_npu_ms = (m->p_moe_npu_s - p_npu0) * 1000.0 / p_denom;
+    double last_lm_head_ms = (m->lm_head_s - p_lmh0) * 1000.0 / p_denom;
+    double last_draft_ms   = p_draft_s * 1000.0 / p_denom;
+    double last_hc_ms      = (m->p_hc_s - p_hc0) * 1000.0 / p_denom;
+    double last_la_proj_ms = (m->p_la_proj_s - p_lap0) * 1000.0 / p_denom;
+    double last_la_state_ms= (m->p_la_state_s - p_las0) * 1000.0 / p_denom;
+    double last_fa_proj_ms = (m->p_fa_proj_s - p_fap0) * 1000.0 / p_denom;
+    double last_fa_attn_ms = (m->p_fa_attn_s - p_faa0) * 1000.0 / p_denom;
+    double last_router_ms  = (m->p_router_s - p_rtr0) * 1000.0 / p_denom;
+    double last_sh_exp_ms  = (m->p_sh_exp_s - p_sh0) * 1000.0 / p_denom;
+    double last_ple_ms     = (m->ple_io_s - p_ple0) * 1000.0 / p_denom;
+    double last_other_ms   = (dt * 1000.0 / p_denom) - (last_dense_ms + last_moe_npu_ms + last_moe_t2c_ms + last_moe_iow_ms + last_lm_head_ms + last_draft_ms + last_router_ms + last_sh_exp_ms + last_ple_ms);
     uint64_t df2_dd = g_srv.df2.total_drafts - df2_d0;
     uint64_t df2_da = g_srv.df2.total_accepted - df2_a0;
     double last_df2_acc = (df2_dd > 0) ? (100.0 * (double)df2_da / (double)df2_dd) : 0.0;
@@ -2292,6 +2339,17 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     g_srv.last_moe_iow_ms = last_moe_iow_ms;
     g_srv.last_moe_t2c_ms = last_moe_t2c_ms;
     g_srv.last_moe_npu_ms = last_moe_npu_ms;
+    g_srv.last_lm_head_ms = last_lm_head_ms;
+    g_srv.last_draft_ms   = last_draft_ms;
+    g_srv.last_la_state_ms= last_la_state_ms;
+    g_srv.last_hc_ms      = last_hc_ms;
+    g_srv.last_la_proj_ms = last_la_proj_ms;
+    g_srv.last_fa_proj_ms = last_fa_proj_ms;
+    g_srv.last_fa_attn_ms = last_fa_attn_ms;
+    g_srv.last_router_ms  = last_router_ms;
+    g_srv.last_sh_exp_ms  = last_sh_exp_ms;
+    g_srv.last_ple_ms     = last_ple_ms;
+    g_srv.last_other_ms   = last_other_ms;
     g_srv.last_df2_accept_pct = last_df2_acc;
     g_srv.last_active_s = now_s();
 #ifdef Q4_HAS_HEXAGON_NPU
@@ -2581,7 +2639,22 @@ static void *client_thread(void *arg) {
         double l_iow_ms   = g_srv.last_moe_iow_ms;
         double l_t2c_ms   = g_srv.last_moe_t2c_ms;
         double l_npu_ms   = g_srv.last_moe_npu_ms;
+        double l_lmh_ms   = g_srv.last_lm_head_ms;
+        double l_draft_ms = g_srv.last_draft_ms;
+        double l_las_ms   = g_srv.last_la_state_ms;
+        double l_hc_ms    = g_srv.last_hc_ms;
+        double l_lap_ms   = g_srv.last_la_proj_ms;
+        double l_fap_ms   = g_srv.last_fa_proj_ms;
+        double l_faa_ms   = g_srv.last_fa_attn_ms;
+        double l_rtr_ms   = g_srv.last_router_ms;
+        double l_sh_ms    = g_srv.last_sh_exp_ms;
+        double l_ple_ms   = g_srv.last_ple_ms;
+        double l_oth_ms   = g_srv.last_other_ms;
         double l_df2_acc  = g_srv.last_df2_accept_pct;
+        int cfg_npu_hc    = loaded ? g_srv.model.npu_hc : g_srv.npu_hc;
+        int cfg_npu_go    = loaded ? g_srv.model.npu_gemm_out : g_srv.npu_gemm_out;
+        int cfg_csv       = loaded ? g_srv.model.csv_enabled : g_cli_csv_decode;
+        int cfg_df2_nt    = loaded ? g_srv.model.pool.nt : g_srv.nthreads;
         int t1_slots = loaded ? g_srv.model.experts.n_tier1 : 0;
         int t2_slots = loaded ? (g_srv.model.experts.n_slots - g_srv.model.experts.n_tier1) : 0;
         if (t2_slots < 0) t2_slots = 0;
@@ -2617,7 +2690,7 @@ static void *client_thread(void *arg) {
 
         char dir_esc[512];
         json_escape_str(cur_dir, dir_esc, sizeof(dir_esc));
-        char js[2048];
+        char js[3072];
         snprintf(js, sizeof(js),
             "{\"ok\":true,\"loaded\":%s,\"loading\":%s,\"busy\":%s,\"mode\":\"%s\",\"mtp\":%s,"
             "\"mtp_accept\":%.1f,\"npu_ready\":%s,\"standalone_npu\":%s,\"qsa_active\":%s,\"vision_ready\":%s,"
@@ -2625,6 +2698,8 @@ static void *client_thread(void *arg) {
             "\"loop_available\":%s,\"loop_mode\":\"%s\","
             "\"model_dir\":\"%s\",\"model_fp\":\"%08x\","
             "\"state_id\":\"%s\",\"tok_s\":%.2f,\"dense_ms\":%.2f,\"moe_iow_ms\":%.2f,\"moe_t2c_ms\":%.2f,\"moe_npu_ms\":%.2f,\"last_df2_accept_pct\":%.1f,"
+            "\"lm_head_ms\":%.2f,\"draft_ms\":%.2f,\"la_state_ms\":%.2f,\"hc_ms\":%.2f,\"la_proj_ms\":%.2f,\"fa_proj_ms\":%.2f,\"fa_attn_ms\":%.2f,\"router_ms\":%.2f,\"sh_exp_ms\":%.2f,\"ple_ms\":%.2f,\"other_ms\":%.2f,"
+            "\"npu_hc\":%s,\"npu_gemm_out\":%s,\"csv_decode\":%s,\"df2_threads\":%d,"
             "\"pin_perf_cores\":%s,\"io_threads\":%d,"
             "\"pos\":%d,\"max_seq\":%d,\"cache_hit\":%.1f,\"mem_avail_mb\":%ld,"
             "\"t1_slots\":%d,\"t2_slots\":%d,\"ram_slots\":%d,\"dflash2_ready\":%s,\"dflash2_verify_m\":%d,\"dflash2_accept_pct\":%.1f,\"exl3_active\":%s,\"kvswap_pages\":%d,\"spec_hit_rate\":%.1f,\"cecar\":%s,\"ace\":%s,\"k_eff\":%.2f,\"unique_misses_round\":%llu,\"dense_file\":\"%s\",\"adp\":\"%s\"}",
@@ -2636,6 +2711,8 @@ static void *client_thread(void *arg) {
             loop_available ? "true" : "false", q4_loop_mode_str(loop_mode),
             dir_esc, cur_fp,
             st_id, lts, l_dense_ms, l_iow_ms, l_t2c_ms, l_npu_ms, l_df2_acc,
+            l_lmh_ms, l_draft_ms, l_las_ms, l_hc_ms, l_lap_ms, l_fap_ms, l_faa_ms, l_rtr_ms, l_sh_ms, l_ple_ms, l_oth_ms,
+            cfg_npu_hc ? "true" : "false", cfg_npu_go ? "true" : "false", cfg_csv ? "true" : "false", cfg_df2_nt,
             (g_pin_perf_cores == 1) ? "true" : "false", g_io_threads,
             pos, g_srv.max_seq, hit_pct, get_mem_avail_mb(),
             t1_slots, t2_slots, ram_slots, df2_ready ? "true" : "false", df2_vm, df2_acc,
@@ -3119,8 +3196,19 @@ HEXA_JNI_FN(startServerNative)(JNIEnv *env, jclass cls,
     snprintf(g_npu_skel_dir, sizeof(g_npu_skel_dir), "%s", s_dir);
     g_pin_perf_cores = 1;
     q4_pin_perf_cores_if_enabled();
+    q4_routing_cfg_init(&g_cli_routing);
+    g_cli_routing.cecar_enable = 1;
+    g_cli_routing.cecar_tau = 2;
+    g_cli_routing.ace_enable = 1;
+    g_cli_routing.ace_rel_thresh = 0.55f;
+    g_cli_routing.ace_min_k = 5;
+    g_cli_routing.spec_tail_ram_only = 1;
+    g_cli_routing.max_ufs_miss = 2;
+    g_cli_routing.evict_enable = 1;
+    g_cli_routing_init = 1;
+    g_cli_df2_tap_mode = 3;
     int rc = run_http_server_cfg((int)port, m_dir, "qwen4_dense_q4.bin", st_dir,
-                                 6, 2048, 131072, 1, 0, 1, 1280, 3, 1, 1, 1);
+                                 6, 2048, 131072, 1, 0, 1, 2048, 6, 1, 1, 1);
 
     if (jModelDir) (*env)->ReleaseStringUTFChars(env, jModelDir, m_dir);
     if (jSkelDir)  (*env)->ReleaseStringUTFChars(env, jSkelDir, s_dir);

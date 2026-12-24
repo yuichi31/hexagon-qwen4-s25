@@ -84,7 +84,7 @@ static void test_moespec_and_miss_cap(void) {
     uint8_t is_res[Q4_N_EXPERTS], freq[Q4_N_EXPERTS];
     memset(is_res, 0, sizeof(is_res));
     memset(freq, 128, sizeof(freq));
-    for (int i = 100; i < 110; i++) is_res[i] = 1;
+    for (int i = 100; i < 110; i++) { logits[i] = 5.0f - (float)(i - 100) * 0.1f; is_res[i] = 1; }
 
     q4_routing_cfg_t cfg;
     q4_routing_cfg_init(&cfg);
@@ -115,16 +115,18 @@ static void test_evict_dynamic_m(void) {
     cfg.evict_miss_thresh = 60;
 
     /* High acceptance (>= 0.65): EVICT must NOT contract even on low prob or high misses */
-    assert(q4_evict_choose_m(5, 0.90f, 0.80f, 20, &cfg) == 5);
-    assert(q4_evict_choose_m(5, 0.90f, 0.35f, 20, &cfg) == 5);
-    assert(q4_evict_choose_m(5, 0.90f, 0.15f, 20, &cfg) == 5);
-    assert(q4_evict_choose_m(5, 0.90f, 0.80f, 75, &cfg) == 5);
-    assert(q4_evict_choose_m(5, 0.72f, 0.35f, 75, &cfg) == 4);
+    assert(q4_evict_choose_m(6, 0.92f, 0.80f, 20, &cfg) == 6);
+    assert(q4_evict_choose_m(6, 0.92f, 0.35f, 20, &cfg) == 6);
+    assert(q4_evict_choose_m(6, 0.92f, 0.15f, 20, &cfg) == 6);
+    assert(q4_evict_choose_m(6, 0.92f, 0.80f, 75, &cfg) == 6);
+    assert(q4_evict_choose_m(6, 0.87f, 0.80f, 20, &cfg) == 5);
+    assert(q4_evict_choose_m(6, 0.72f, 0.35f, 75, &cfg) == 4);
+    assert(q4_evict_choose_m(6, 0.66f, 0.35f, 75, &cfg) == 3);
     /* Low acceptance (< 0.65): EVICT contracts on low prob or high unique misses */
-    assert(q4_evict_choose_m(5, 0.55f, 0.80f, 20, &cfg) == 3);
-    assert(q4_evict_choose_m(5, 0.55f, 0.35f, 20, &cfg) == 3);
-    assert(q4_evict_choose_m(5, 0.55f, 0.15f, 20, &cfg) == 2);
-    assert(q4_evict_choose_m(5, 0.55f, 0.80f, 75, &cfg) == 2);
+    assert(q4_evict_choose_m(6, 0.55f, 0.80f, 20, &cfg) == 3);
+    assert(q4_evict_choose_m(6, 0.55f, 0.35f, 20, &cfg) == 3);
+    assert(q4_evict_choose_m(6, 0.55f, 0.15f, 20, &cfg) == 2);
+    assert(q4_evict_choose_m(6, 0.55f, 0.80f, 75, &cfg) == 2);
     printf("[PASS] test_evict_dynamic_m\n");
 }
 

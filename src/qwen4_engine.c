@@ -2679,7 +2679,7 @@ typedef struct {
     q4_state_t state;
     q4_tok_t tok;
     int ple_prefetched;
-    float ple_e_buf[4][Q4_D];
+    float ple_e_buf[6][Q4_D];
     int npu_hc;
     int npu_gemm_out;
     int t2_mem_floor_mb;
@@ -3256,7 +3256,7 @@ typedef struct {
     int fd_engram;
     int engram_bf16;
     int B;
-    int64_t row_ids[4][Q4_PLE_HEADS];
+    int64_t row_ids[6][Q4_PLE_HEADS];
     float (*e_ple)[Q4_D];
     int expected_threads;
     _Atomic int done_threads;
@@ -3311,7 +3311,7 @@ static void ple_prefetch_worker(int tid, int nt, void *vctx) {
 
 /* Dispatch Layer-1 Engram B*16 row reads asynchronously on 4-thread io_pool BEFORE Layer 0 runs! */
 static void ple_prefetch_start_batch(q4_model_t *m, const int32_t *toks, int B) {
-    if (B < 1 || B > 4 || m->fd_engram < 0) return;
+    if (B < 1 || B > 6 || m->fd_engram < 0) return;
     int64_t p1 = m->state.ple_prev1;
     int64_t p2 = m->state.ple_prev2;
     g_ple_pf.fd_engram = m->fd_engram;
@@ -5342,6 +5342,7 @@ static int  g_cli_thinking_budget = 0;
 static char g_cli_dense_overlay[256] = "";
 static char g_cli_experts_t2[512] = "";
 static int  g_cli_df2_tap_mode = 3;
+static int  g_cli_csv_decode = 0;
 
 #include "qwen4_batch.h"
 #include "qwen4_vision.h"
@@ -5643,6 +5644,7 @@ int main(int argc, char **argv) {
         if (experts_t2_path) snprintf(g_cli_experts_t2, sizeof(g_cli_experts_t2), "%s", experts_t2_path);
         int srv_df2 = (use_dflash2 == -1) ? 0 : 1;
         g_cli_df2_tap_mode = df2_tap_mode;
+        g_cli_csv_decode = use_csv_decode;
         return run_http_server_cfg(serve_port, dir, dense_name, dir, nthreads, cache_mb, max_seq,
                                    use_npu, npu_moe_only, 0, t2_mb, verify_m, srv_df2, npu_hc, npu_gemm_out);
     }

@@ -1766,7 +1766,7 @@ static void run_ple_engram_batch(q4_model_t *m, const int32_t *toks, int B, floa
         return;
     }
 
-    int use_prefetched = (m->ple_prefetched == B && B <= 4);
+    int use_prefetched = (m->ple_prefetched == B && B <= 6);
     if (use_prefetched) {
         double t0 = now_s();
         ple_prefetch_wait();
@@ -5121,7 +5121,8 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
         }
         if (m->routing.max_ufs_miss > 0) {
             int use_eq4 = (m->routing.eq4_enable == 1) || (m->routing.eq4_enable < 0);
-            q4_route_apply_miss_cap(B, is_res_snap, m->routing.max_ufs_miss, use_eq4, r_nat_s8,
+            int eff_miss = (B >= 5) ? (m->routing.max_ufs_miss + 2) : m->routing.max_ufs_miss;
+            q4_route_apply_miss_cap(B, is_res_snap, eff_miss, use_eq4, r_nat_s8,
                                     r_tok_idx, r_tok_w, r_tok_k, r_tok_tau);
         }
     }
@@ -5526,20 +5527,41 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
             m->p_sh_exp_s += now_s() - ts_g0;
         }
 
-        static int s_npu_moe_pairs = -1;
-        if (s_npu_moe_pairs < 0) {
+        static int s_npu_moe_pairs = -2;
+        static float s_npu_moe_ratio = -1.0f;
+        if (s_npu_moe_pairs == -2) {
             const char *ev = getenv("Q4_NPU_MOE_PAIRS");
-            s_npu_moe_pairs = ev ? atoi(ev) : 14;
-            if (s_npu_moe_pairs < 0) s_npu_moe_pairs = 0;
-            if (s_npu_moe_pairs > Q4_MOE_BATCH_MAX_PAIRS) s_npu_moe_pairs = Q4_MOE_BATCH_MAX_PAIRS;
+            if (ev && ev[0]) {
+                s_npu_moe_pairs = atoi(ev);
+                if (s_npu_moe_pairs < 0) s_npu_moe_pairs = 0;
+                if (s_npu_moe_pairs > Q4_MOE_BATCH_MAX_PAIRS) s_npu_moe_pairs = Q4_MOE_BATCH_MAX_PAIRS;
+            } else {
+                s_npu_moe_pairs = -1;
+            }
+            const char *rv = getenv("Q4_NPU_MOE_RATIO");
+            s_npu_moe_ratio = (rv && rv[0]) ? (float)atof(rv) : 0.35f;
+            if (s_npu_moe_ratio < 0.0f) s_npu_moe_ratio = 0.0f;
+            if (s_npu_moe_ratio > 1.0f) s_npu_moe_ratio = 1.0f;
+        }
+        int total_res_pairs = sh_on_npu ? B : 0;
+        for (int u = 0; u < n_uniq; u++) {
+            if (!uexps[u].is_miss) total_res_pairs += uexps[u].n_toks;
         }
         int npu_pair_cap = Q4_MOE_BATCH_MAX_PAIRS;
-        if (B >= 3) {
-            npu_pair_cap = s_npu_moe_pairs;
-        } else if (B == 2) {
-            int c2 = (s_npu_moe_pairs * 2 + 1) / 3;
-            if (c2 < 6) c2 = 6;
-            npu_pair_cap = c2;
+        if (s_npu_moe_pairs >= 0) {
+            if (B >= 3) {
+                npu_pair_cap = s_npu_moe_pairs;
+            } else if (B == 2) {
+                int c2 = (s_npu_moe_pairs * 2 + 1) / 3;
+                if (c2 < 6) c2 = 6;
+                npu_pair_cap = c2;
+            }
+        } else if (B >= 2) {
+            int rc = (int)lroundf(s_npu_moe_ratio * (float)total_res_pairs);
+            int min_c = sh_on_npu ? B : 0;
+            if (rc < min_c) rc = min_c;
+            if (rc > Q4_MOE_BATCH_MAX_PAIRS) rc = Q4_MOE_BATCH_MAX_PAIRS;
+            npu_pair_cap = rc;
         }
 
         for (int u = 0; u < n_uniq; u++) {
@@ -5891,7 +5913,7 @@ static void q4_forward_batch_ex(q4_model_t *m, const int32_t *toks, int B,
     ec_step_reset_seen(&m->experts);
     memset(m->loop.last_batch_passes, 0, sizeof(m->loop.last_batch_passes));
 
-    if (B <= 4) ple_prefetch_start_batch(m, toks, B);
+    if (B <= 6) ple_prefetch_start_batch(m, toks, B);
 
     f2a_dec_scr_t *ds = (B <= 6) ? ensure_dec_scratch() : NULL;
     float *H_all    = ds ? ds->H_all    : (float *)malloc((size_t)B * Q4_CD * sizeof(float));

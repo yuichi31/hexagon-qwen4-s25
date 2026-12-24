@@ -605,22 +605,92 @@ static void df2_fc_gemm_slice(int tid, int nt, void *vctx) {
         const uint8_t  *wr = w8   + (size_t)r * (size_t)K;
         const uint16_t *sr = m->s + (size_t)r * (size_t)ng;
         const uint16_t *br = m->b + (size_t)r * (size_t)ng;
-        for (int b = 0; b < B; b++) {
-            const float *xb = c->x_all + (size_t)b * (size_t)K;
-            float acc = 0.0f;
+        if (B <= 8) {
+            float acc[8];
+            for (int b = 0; b < B; b++) acc[b] = 0.0f;
             for (int g = 0; g < ng; g++) {
                 float sc = bf16_to_f32(sr[g]);
                 float bi = bf16_to_f32(br[g]);
                 const uint8_t *wg = wr + (size_t)g * 64u;
-                const float   *xg = xb + (size_t)g * 64u;
-                float sg = 0.0f, sx = 0.0f;
-                for (int i = 0; i < 64; i++) {
-                    sg += (float)wg[i] * xg[i];
-                    sx += xg[i];
+#if defined(__aarch64__)
+                float32x4_t wf[16];
+                for (int q = 0; q < 4; q++) {
+                    uint8x16_t vu = vld1q_u8(wg + q * 16);
+                    uint16x8_t lo16 = vmovl_u8(vget_low_u8(vu));
+                    uint16x8_t hi16 = vmovl_u8(vget_high_u8(vu));
+                    wf[q * 4 + 0] = vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16)));
+                    wf[q * 4 + 1] = vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo16)));
+                    wf[q * 4 + 2] = vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16)));
+                    wf[q * 4 + 3] = vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi16)));
                 }
-                acc += sc * sg + bi * sx;
+                for (int b = 0; b < B; b++) {
+                    const float *xg = c->x_all + (size_t)b * (size_t)K + (size_t)g * 64u;
+                    float32x4_t vsg0 = vdupq_n_f32(0.0f), vsg1 = vdupq_n_f32(0.0f);
+                    float32x4_t vsx0 = vdupq_n_f32(0.0f), vsx1 = vdupq_n_f32(0.0f);
+                    for (int k = 0; k < 16; k += 2) {
+                        float32x4_t x0 = vld1q_f32(xg + k * 4);
+                        float32x4_t x1 = vld1q_f32(xg + (k + 1) * 4);
+                        vsg0 = vfmaq_f32(vsg0, wf[k], x0);
+                        vsg1 = vfmaq_f32(vsg1, wf[k + 1], x1);
+                        vsx0 = vaddq_f32(vsx0, x0);
+                        vsx1 = vaddq_f32(vsx1, x1);
+                    }
+                    float sg = vaddvq_f32(vaddq_f32(vsg0, vsg1));
+                    float sx = vaddvq_f32(vaddq_f32(vsx0, vsx1));
+                    acc[b] += sc * sg + bi * sx;
+                }
+#else
+                for (int b = 0; b < B; b++) {
+                    const float *xg = c->x_all + (size_t)b * (size_t)K + (size_t)g * 64u;
+                    float sg = 0.0f, sx = 0.0f;
+                    for (int i = 0; i < 64; i++) {
+                        sg += (float)wg[i] * xg[i];
+                        sx += xg[i];
+                    }
+                    acc[b] += sc * sg + bi * sx;
+                }
+#endif
             }
-            c->y_all[(size_t)b * (size_t)M + (size_t)r] = acc;
+            for (int b = 0; b < B; b++) c->y_all[(size_t)b * (size_t)M + (size_t)r] = acc[b];
+        } else {
+            for (int b = 0; b < B; b++) {
+                const float *xb = c->x_all + (size_t)b * (size_t)K;
+                float acc = 0.0f;
+                for (int g = 0; g < ng; g++) {
+                    float sc = bf16_to_f32(sr[g]);
+                    float bi = bf16_to_f32(br[g]);
+                    const uint8_t *wg = wr + (size_t)g * 64u;
+                    const float   *xg = xb + (size_t)g * 64u;
+#if defined(__aarch64__)
+                    float32x4_t vsg0 = vdupq_n_f32(0.0f), vsg1 = vdupq_n_f32(0.0f);
+                    float32x4_t vsx0 = vdupq_n_f32(0.0f), vsx1 = vdupq_n_f32(0.0f);
+                    for (int q = 0; q < 4; q++) {
+                        uint8x16_t vu = vld1q_u8(wg + q * 16);
+                        uint16x8_t lo16 = vmovl_u8(vget_low_u8(vu));
+                        uint16x8_t hi16 = vmovl_u8(vget_high_u8(vu));
+                        const float *xq = xg + q * 16;
+                        float32x4_t x0 = vld1q_f32(xq + 0), x1 = vld1q_f32(xq + 4);
+                        float32x4_t x2 = vld1q_f32(xq + 8), x3 = vld1q_f32(xq + 12);
+                        vsg0 = vfmaq_f32(vsg0, vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16))), x0);
+                        vsg1 = vfmaq_f32(vsg1, vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo16))), x1);
+                        vsg0 = vfmaq_f32(vsg0, vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16))), x2);
+                        vsg1 = vfmaq_f32(vsg1, vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi16))), x3);
+                        vsx0 = vaddq_f32(vsx0, vaddq_f32(x0, x2));
+                        vsx1 = vaddq_f32(vsx1, vaddq_f32(x1, x3));
+                    }
+                    float sg = vaddvq_f32(vaddq_f32(vsg0, vsg1));
+                    float sx = vaddvq_f32(vaddq_f32(vsx0, vsx1));
+#else
+                    float sg = 0.0f, sx = 0.0f;
+                    for (int i = 0; i < 64; i++) {
+                        sg += (float)wg[i] * xg[i];
+                        sx += xg[i];
+                    }
+#endif
+                    acc += sc * sg + bi * sx;
+                }
+                c->y_all[(size_t)b * (size_t)M + (size_t)r] = acc;
+            }
         }
     }
 }
@@ -645,24 +715,28 @@ static void q4_dflash2_ingest_ctx(
         }
         for (int l = 0; l < Q4_DFLASH2_N_LAYERS; l++) {
             const df2_layer_t *lw = &df->layers[l];
-            for (int b = 0; b < cb; b++) {
-                const float *hb = df->ctx_h + (size_t)b * Q4_DFLASH2_HIDDEN;
-                float *kb = df->scr_k;
-                float *vb = df->scr_v;
-                qmat_gemm_cpu(&main_m->pool, &lw->k_proj, hb, 1, kb);
-                qmat_gemm_cpu(&main_m->pool, &lw->v_proj, hb, 1, vb);
-                for (int hk = 0; hk < Q4_DFLASH2_HKV; hk++) {
-                    df2_rmsnorm_1c(kb + hk * Q4_DFLASH2_HD, lw->k_norm, Q4_DFLASH2_HD, kb + hk * Q4_DFLASH2_HD);
-                }
-                int pos = start_pos + t0 + b;
-                df2_rope_neox(kb, Q4_DFLASH2_HKV, pos, df->rope_inv_freq);
-                int slot = (df->kv_head_idx + b) % Q4_DFLASH2_WINDOW;
-                for (int hk = 0; hk < Q4_DFLASH2_HKV; hk++) {
-                    uint16_t *kd = df2_kv_ptr(df->kv_k, l, hk, slot);
-                    uint16_t *vd = df2_kv_ptr(df->kv_v, l, hk, slot);
-                    for (int d = 0; d < Q4_DFLASH2_HD; d++) {
-                        kd[d] = df2_f32_to_bf16(kb[hk * Q4_DFLASH2_HD + d]);
-                        vd[d] = df2_f32_to_bf16(vb[hk * Q4_DFLASH2_HD + d]);
+            for (int b0 = 0; b0 < cb; b0 += Q4_DFLASH2_MAX_M) {
+                int sb = cb - b0;
+                if (sb > Q4_DFLASH2_MAX_M) sb = Q4_DFLASH2_MAX_M;
+                const float *hb0 = df->ctx_h + (size_t)b0 * Q4_DFLASH2_HIDDEN;
+                qmat_gemm_cpu(&main_m->pool, &lw->k_proj, hb0, sb, df->scr_k);
+                qmat_gemm_cpu(&main_m->pool, &lw->v_proj, hb0, sb, df->scr_v);
+                for (int b = 0; b < sb; b++) {
+                    float *kb = df->scr_k + (size_t)b * Q4_DFLASH2_KV_DIM;
+                    float *vb = df->scr_v + (size_t)b * Q4_DFLASH2_KV_DIM;
+                    for (int hk = 0; hk < Q4_DFLASH2_HKV; hk++) {
+                        df2_rmsnorm_1c(kb + hk * Q4_DFLASH2_HD, lw->k_norm, Q4_DFLASH2_HD, kb + hk * Q4_DFLASH2_HD);
+                    }
+                    int pos = start_pos + t0 + b0 + b;
+                    df2_rope_neox(kb, Q4_DFLASH2_HKV, pos, df->rope_inv_freq);
+                    int slot = (df->kv_head_idx + b0 + b) % Q4_DFLASH2_WINDOW;
+                    for (int hk = 0; hk < Q4_DFLASH2_HKV; hk++) {
+                        uint16_t *kd = df2_kv_ptr(df->kv_k, l, hk, slot);
+                        uint16_t *vd = df2_kv_ptr(df->kv_v, l, hk, slot);
+                        for (int d = 0; d < Q4_DFLASH2_HD; d++) {
+                            kd[d] = df2_f32_to_bf16(kb[hk * Q4_DFLASH2_HD + d]);
+                            vd[d] = df2_f32_to_bf16(vb[hk * Q4_DFLASH2_HD + d]);
+                        }
                     }
                 }
             }

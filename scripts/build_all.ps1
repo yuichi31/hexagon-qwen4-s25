@@ -207,8 +207,8 @@ Write-Output "BUILT_BIN: build/qwen4_android ($((Get-Item 'build/qwen4_android')
 
 if (-not $SkipLib) {
     Write-Output "=== Building ARM64 libhexa_engine.so ==="
-    & $ndkClang "--target=aarch64-linux-android35" -O3 "-march=armv8.4-a+fp16+i8mm+dotprod+bf16" -DQ4_HAS_HEXAGON_NPU -DHEXA_LIB -fPIC -shared -pthread `
-        src/qwen4_engine.c -lm -ldl -o build/libhexa_engine.so
+    & $ndkClang "--target=aarch64-linux-android35" -O3 "-march=armv8.4-a+fp16+i8mm+dotprod+bf16" -DQ4_HAS_HEXAGON_NPU -DHEXA_JNI_LIB -fPIC -shared -pthread `
+        src/qwen4_engine.c -lm -ldl -llog -o build/libhexa_engine.so
     if ($LASTEXITCODE -ne 0) { throw "libhexa_engine.so build failed ($LASTEXITCODE)" }
     Write-Output "BUILT_LIB: build/libhexa_engine.so ($((Get-Item 'build/libhexa_engine.so').Length) bytes)"
 }
