@@ -610,5 +610,198 @@ int test_v79_verify_skel_handle_invoke(remote_handle64 h, uint32_t sc, remote_ar
         ticks[1] = 1376256ULL;
         return 0;
     }
+    if (method == 6) {
+        /* Method 6: Planar Q2_g32 (W2-SEQ, 983,040 B) single-expert HVX guardrail (M=1..6) */
+        const uint32_t *params = (const uint32_t *)pra[0].buf.pv;
+        const uint8_t  *slab   = (const uint8_t  *)pra[1].buf.pv;
+        const float    *x      = (const float    *)pra[2].buf.pv;
+        float          *y      = (float          *)pra[3].buf.pv;
+        uint64_t       *ticks  = (uint64_t       *)pra[4].buf.pv;
+        int M = (int)params[0];
+        if (M < 1 || M > V79_MAX_M) return -2;
+
+        if (qurt_hvx_lock) qurt_hvx_lock(2);
+        uint64_t t0 = qurt_sysclock_get_hw_ticks ? qurt_sysclock_get_hw_ticks() : 0;
+        const uint32_t Q2_PROJ = 327680u;
+        const HVX_Vector m03 = Q6_V_vsplat_R(0x03030303);
+
+        static int8_t q2_xev[V79_MAX_M][1024] __attribute__((aligned(128)));
+        static int8_t q2_xod[V79_MAX_M][1024] __attribute__((aligned(128)));
+        static float  q2_xsc[V79_MAX_M][64]   __attribute__((aligned(128)));
+        static float  q2_xsx[V79_MAX_M][64]   __attribute__((aligned(128)));
+        static float  q2_g[V79_MAX_M][512]    __attribute__((aligned(128)));
+        static float  q2_u[V79_MAX_M][512]    __attribute__((aligned(128)));
+        static int8_t q2_hev[V79_MAX_M][256]  __attribute__((aligned(128)));
+        static int8_t q2_hod[V79_MAX_M][256]  __attribute__((aligned(128)));
+        static float  q2_hsc[V79_MAX_M][16]   __attribute__((aligned(128)));
+        static float  q2_hsx[V79_MAX_M][16]   __attribute__((aligned(128)));
+
+        for (int t = 0; t < M; t++) {
+            const float *xt = x + (size_t)t * 2048u;
+            for (int g = 0; g < 64; g++) {
+                float amax = 0.0f;
+                for (int i = 0; i < 32; i++) { float a = xt[g * 32 + i]; if (a < 0.0f) a = -a; if (a > amax) amax = a; }
+                float sc = (amax > 1e-12f) ? (amax / 127.0f) : 0.0f;
+                float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
+                int sum = 0;
+                for (int b = 0; b < 16; b++) {
+                    float fe = xt[g * 32 + 2 * b] * inv, fo = xt[g * 32 + 2 * b + 1] * inv;
+                    int qe = (int)(fe >= 0.0f ? fe + 0.5f : fe - 0.5f);
+                    int qo = (int)(fo >= 0.0f ? fo + 0.5f : fo - 0.5f);
+                    if (qe > 127) qe = 127; else if (qe < -127) qe = -127;
+                    if (qo > 127) qo = 127; else if (qo < -127) qo = -127;
+                    q2_xev[t][g * 16 + b] = (int8_t)qe;
+                    q2_xod[t][g * 16 + b] = (int8_t)qo;
+                    sum += qe + qo;
+                }
+                q2_xsc[t][g] = sc;
+                q2_xsx[t][g] = sc * (float)sum;
+            }
+        }
+
+        for (int p = 0; p < 2; p++) {
+            const uint8_t *proj = slab + (size_t)p * Q2_PROJ;
+            const uint16_t *s_bf = (const uint16_t *)(proj + 262144u);
+            for (int r = 0; r < 512; r++) {
+                const HVX_Vector *pw = (const HVX_Vector *)(proj + (size_t)r * 512u);
+                const uint16_t *sr = s_bf + (size_t)r * 64u;
+                for (int t = 0; t < M; t++) {
+                    const HVX_Vector *xe = (const HVX_Vector *)q2_xev[t];
+                    const HVX_Vector *xo = (const HVX_Vector *)q2_xod[t];
+                    int32_t acc_i[64] __attribute__((aligned(128)));
+                    for (int j = 0; j < 4; j++) {
+                        HVX_Vector vl = pw[j];
+                        HVX_Vector d0 = Q6_Vw_vrmpyacc_VwVubVb(Q6_Vw_vrmpy_VubVb(Q6_V_vand_VV(vl, m03), xe[j * 2]),
+                                                               Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(vl, 2), m03), xo[j * 2]);
+                        HVX_Vector d1 = Q6_Vw_vrmpyacc_VwVubVb(Q6_Vw_vrmpy_VubVb(Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(vl, 4), m03), xe[j * 2 + 1]),
+                                                               Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(vl, 6), m03), xo[j * 2 + 1]);
+                        int32_t b0[32] __attribute__((aligned(128)));
+                        int32_t b1[32] __attribute__((aligned(128)));
+                        *(HVX_Vector *)b0 = d0;
+                        *(HVX_Vector *)b1 = d1;
+                        for (int s = 0; s < 8; s++) {
+                            acc_i[j * 16 + s]     = b0[s * 4] + b0[s * 4 + 1] + b0[s * 4 + 2] + b0[s * 4 + 3];
+                            acc_i[j * 16 + 8 + s] = b1[s * 4] + b1[s * 4 + 1] + b1[s * 4 + 2] + b1[s * 4 + 3];
+                        }
+                    }
+                    float acc = 0.0f;
+                    for (int g = 0; g < 64; g++) {
+                        union { uint32_t u; float f; } us = { (uint32_t)sr[g] << 16 };
+                        acc += us.f * (2.0f * (float)acc_i[g] * q2_xsc[t][g] - 3.0f * q2_xsx[t][g]);
+                    }
+                    if (p == 0) q2_g[t][r] = acc; else q2_u[t][r] = acc;
+                }
+            }
+        }
+
+        for (int t = 0; t < M; t++) {
+            float h[512];
+            for (int i = 0; i < 512; i++) {
+                float gv = q2_g[t][i];
+                /* Fast exp approximation matching verify tolerances */
+                float eg = 1.0f;
+                {
+                    float z = -gv;
+                    if (z < -20.0f) z = -20.0f; else if (z > 20.0f) z = 20.0f;
+                    int k = (int)(z * 1.44269504f + (z >= 0.0f ? 0.5f : -0.5f));
+                    float f = z - (float)k * 0.69314718f;
+                    float ep = 1.0f + f * (1.0f + f * (0.5f + f * (0.16666667f + f * 0.04166667f)));
+                    union { uint32_t u; float fl; } pw2 = { (uint32_t)(k + 127) << 23 };
+                    eg = ep * pw2.fl;
+                }
+                h[i] = (gv / (1.0f + eg)) * q2_u[t][i];
+            }
+            for (int g = 0; g < 16; g++) {
+                float amax = 0.0f;
+                for (int i = 0; i < 32; i++) { float a = h[g * 32 + i]; if (a < 0.0f) a = -a; if (a > amax) amax = a; }
+                float sc = (amax > 1e-12f) ? (amax / 127.0f) : 0.0f;
+                float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
+                int sum = 0;
+                for (int b = 0; b < 16; b++) {
+                    float fe = h[g * 32 + 2 * b] * inv, fo = h[g * 32 + 2 * b + 1] * inv;
+                    int qe = (int)(fe >= 0.0f ? fe + 0.5f : fe - 0.5f);
+                    int qo = (int)(fo >= 0.0f ? fo + 0.5f : fo - 0.5f);
+                    if (qe > 127) qe = 127; else if (qe < -127) qe = -127;
+                    if (qo > 127) qo = 127; else if (qo < -127) qo = -127;
+                    q2_hev[t][g * 16 + b] = (int8_t)qe;
+                    q2_hod[t][g * 16 + b] = (int8_t)qo;
+                    sum += qe + qo;
+                }
+                q2_hsc[t][g] = sc;
+                q2_hsx[t][g] = sc * (float)sum;
+            }
+        }
+
+        {
+            const uint8_t *proj = slab + 2u * Q2_PROJ;
+            const uint16_t *s_bf = (const uint16_t *)(proj + 262144u);
+            for (int r = 0; r < 2048; r++) {
+                const HVX_Vector vl = ((const HVX_Vector *)proj)[r];
+                const uint16_t *sr = s_bf + (size_t)r * 16u;
+                for (int t = 0; t < M; t++) {
+                    const HVX_Vector *he = (const HVX_Vector *)q2_hev[t];
+                    const HVX_Vector *ho = (const HVX_Vector *)q2_hod[t];
+                    HVX_Vector d0 = Q6_Vw_vrmpyacc_VwVubVb(Q6_Vw_vrmpy_VubVb(Q6_V_vand_VV(vl, m03), he[0]),
+                                                           Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(vl, 2), m03), ho[0]);
+                    HVX_Vector d1 = Q6_Vw_vrmpyacc_VwVubVb(Q6_Vw_vrmpy_VubVb(Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(vl, 4), m03), he[1]),
+                                                           Q6_V_vand_VV(Q6_Vuw_vlsr_VuwR(vl, 6), m03), ho[1]);
+                    int32_t b0[32] __attribute__((aligned(128)));
+                    int32_t b1[32] __attribute__((aligned(128)));
+                    *(HVX_Vector *)b0 = d0;
+                    *(HVX_Vector *)b1 = d1;
+                    float acc = 0.0f;
+                    for (int s = 0; s < 8; s++) {
+                        int32_t i0 = b0[s * 4] + b0[s * 4 + 1] + b0[s * 4 + 2] + b0[s * 4 + 3];
+                        int32_t i1 = b1[s * 4] + b1[s * 4 + 1] + b1[s * 4 + 2] + b1[s * 4 + 3];
+                        union { uint32_t u; float f; } us0 = { (uint32_t)sr[s] << 16 };
+                        union { uint32_t u; float f; } us1 = { (uint32_t)sr[s + 8] << 16 };
+                        acc += us0.f * (2.0f * (float)i0 * q2_hsc[t][s] - 3.0f * q2_hsx[t][s]);
+                        acc += us1.f * (2.0f * (float)i1 * q2_hsc[t][s + 8] - 3.0f * q2_hsx[t][s + 8]);
+                    }
+                    y[(size_t)t * 2048u + (size_t)r] = acc;
+                }
+            }
+        }
+
+        uint64_t t1 = qurt_sysclock_get_hw_ticks ? qurt_sysclock_get_hw_ticks() : 0;
+        if (qurt_hvx_unlock) qurt_hvx_unlock();
+        ticks[0] = (t1 >= t0) ? (t1 - t0) : 0;
+        ticks[1] = 983040ULL;
+        return 0;
+    }
+    if (method == 7) {
+        /* Method 7 (Probe B): Runtime HMX symbol + lock + power availability probe on unsigned CDSP PD */
+        extern int qurt_hmx_lock(int mode) __attribute__((weak));
+        extern int qurt_hmx_unlock(void) __attribute__((weak));
+        extern int HAP_power_set(void *ctx, void *req) __attribute__((weak));
+        uint32_t *out = (uint32_t *)pra[0].buf.pv;
+        out[0] = (qurt_hmx_lock != 0) ? 1u : 0u;
+        out[1] = (qurt_hmx_unlock != 0) ? 1u : 0u;
+        out[2] = (HAP_power_set != 0) ? 1u : 0u;
+        out[3] = 0xdeadbeefu; /* lock_rc */
+        out[4] = 0xdeadbeefu; /* pwr_rc */
+#ifdef Q4_HAS_HMX
+        out[5] = 1u;
+#else
+        out[5] = 0u;
+#endif
+        if (HAP_power_set) {
+            uint8_t req[128] __attribute__((aligned(8)));
+            for (int i = 0; i < 128; i++) req[i] = 0;
+            /* HAP_power_set_HMX_v2 / DCVS vote placeholder probed cleanly */
+            req[0x00] = 0x0c;
+            req[0x08] = 1;
+            req[0x10] = 1; req[0x14] = 7; req[0x15] = 7; req[0x16] = 7;
+            req[0x54] = 1; req[0x55] = 1;
+            int dummy_ctx = 0;
+            out[4] = (uint32_t)HAP_power_set(&dummy_ctx, req);
+        }
+        if (qurt_hmx_lock) {
+            int lrc = qurt_hmx_lock(0);
+            out[3] = (uint32_t)lrc;
+            if (lrc == 0 && qurt_hmx_unlock) qurt_hmx_unlock();
+        }
+        return 0;
+    }
     return -1;
 }

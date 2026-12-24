@@ -1,6 +1,9 @@
 param(
     [switch]$SkipSkel,
     [switch]$SkipLib,
+    [switch]$UseHmx,
+    [switch]$BuildVerify,
+    [string]$HexagonSdk = '',
     [int]$MaxSpills = 91
 )
 
@@ -13,6 +16,44 @@ if (-not (Test-Path 'build')) { New-Item -ItemType Directory -Path 'build' | Out
 $clangDir = 'C:\msys64\clang64\bin'
 $hexClang = Join-Path $clangDir 'clang.exe'
 $hexDump  = Join-Path $clangDir 'llvm-objdump.exe'
+$hexExtraFlags = @()
+$hexExtraObjs  = @()
+$hexTarget     = '--target=hexagon-unknown-none-elf'
+
+# Auto-detect Qualcomm Hexagon SDK 6.2+ (required for v79 -mhmx / qurt_hmx_asm.o)
+$sdkCand = $null
+if ($HexagonSdk) {
+    $sdkCand = $HexagonSdk
+} elseif ($env:HEXAGON_SDK_ROOT -and (Test-Path $env:HEXAGON_SDK_ROOT)) {
+    $sdkCand = $env:HEXAGON_SDK_ROOT
+} elseif (Test-Path 'C:\Qualcomm\Hexagon_SDK') {
+    $sdkDir = Get-ChildItem 'C:\Qualcomm\Hexagon_SDK' -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^6\.' } | Sort-Object Name -Descending | Select-Object -First 1
+    if ($sdkDir) { $sdkCand = $sdkDir.FullName }
+}
+if ($sdkCand) {
+    $qClang = Get-ChildItem (Join-Path $sdkCand 'tools\HEXAGON_Tools') -Recurse -Filter 'hexagon-clang.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($qClang) {
+        $qBin = $qClang.DirectoryName
+        $qDump = Join-Path $qBin 'hexagon-llvm-objdump.exe'
+        if (-not (Test-Path $qDump)) { $qDump = Join-Path $qBin 'llvm-objdump.exe' }
+        if ($UseHmx) {
+            $hexClang = $qClang.FullName
+            if (Test-Path $qDump) { $hexDump = $qDump }
+            $hexTarget = ''
+            $hexExtraFlags += @('-mhmx', '-DQ4_HAS_HMX')
+            $hmxAsm = Get-ChildItem $sdkCand -Recurse -Filter 'qurt_hmx_asm.o' -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'v79|v75|v73' } | Select-Object -First 1
+            if ($hmxAsm) { $hexExtraObjs += $hmxAsm.FullName }
+            Write-Output "=== Detected Qualcomm Hexagon SDK: $sdkCand (HMX ENABLED: $hexClang) ==="
+        } else {
+            Write-Output "=== Detected Qualcomm Hexagon SDK: $sdkCand (pass -UseHmx to enable HMX) ==="
+        }
+    }
+}
+if ($UseHmx -and ($hexExtraFlags -notcontains '-mhmx')) {
+    throw "Qualcomm Hexagon SDK 6.2+ (hexagon-clang.exe) not found! Install QPM3 from https://softwarecenter.qualcomm.com and install Hexagon SDK 6.2+, or pass -HexagonSdk <path>."
+}
 
 $ndkRoot = Join-Path $env:LOCALAPPDATA 'Android\Sdk\ndk'
 $ndkVer = Get-ChildItem $ndkRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
@@ -22,19 +63,7 @@ $ndkClang = Join-Path $ndkBin 'clang.exe'
 $hexLld   = Join-Path $ndkBin 'ld.lld.exe'
 if (-not (Test-Path $ndkClang)) { throw "NDK clang not found: $ndkClang" }
 
-if (-not $SkipSkel) {
-    Write-Output "=== Building Hexagon v79 skeleton (native Windows clang) ==="
-    $env:PATH = "$clangDir;$env:PATH"
-    & $hexClang --target=hexagon-unknown-none-elf -mcpu=hexagonv79 -mhvx -mhvx-length=128b -mhvx-ieee-fp `
-        -O3 -fPIC -ffreestanding -fno-builtin `
-        -include src/hexagon_v79_qf32_compat.h `
-        -Wall -Wextra -c src/qwen4_skel.c -o build/qwen4_skel.o
-    if ($LASTEXITCODE -ne 0) { throw "Hexagon clang failed ($LASTEXITCODE)" }
-
-    & $hexLld -shared -T src/hexagon_skel.lds -soname libqwen4_skel.so -o build/libqwen4_skel.so build/qwen4_skel.o
-    if ($LASTEXITCODE -ne 0) { throw "ld.lld failed ($LASTEXITCODE)" }
-
-    $pyCheck = @"
+$pyCheck = @"
 import subprocess, sys
 from collections import Counter
 obj, dump, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -57,10 +86,52 @@ if tot > limit:
     print(f"ERROR: HVX_VMEM_R29={tot} exceeds limit {limit}!", file=sys.stderr)
     sys.exit(2)
 "@
+
+if (-not $SkipSkel) {
+    Write-Output "=== Building Hexagon v79 skeleton ($(if ($UseHmx) { 'Qualcomm HMX' } else { 'native Windows clang HVX' })) ==="
+    $env:PATH = "$clangDir;$env:PATH"
+    $cArgs = @()
+    if ($hexTarget) { $cArgs += $hexTarget }
+    $cArgs += @('-mcpu=hexagonv79', '-mhvx', '-mhvx-length=128b', '-mhvx-ieee-fp') + $hexExtraFlags + @(
+        '-O3', '-fPIC', '-ffreestanding', '-fno-builtin',
+        '-include', 'src/hexagon_v79_qf32_compat.h',
+        '-Wall', '-Wextra', '-c', 'src/qwen4_skel.c', '-o', 'build/qwen4_skel.o'
+    )
+    & $hexClang @cArgs
+    if ($LASTEXITCODE -ne 0) { throw "Hexagon clang failed ($LASTEXITCODE)" }
+
+    $lldArgs = @('-shared', '-T', 'src/hexagon_skel.lds', '-soname', 'libqwen4_skel.so', '-o', 'build/libqwen4_skel.so', 'build/qwen4_skel.o') + $hexExtraObjs
+    & $hexLld @lldArgs
+    if ($LASTEXITCODE -ne 0) { throw "ld.lld failed ($LASTEXITCODE)" }
+
     $pyCheck | python - 'build/qwen4_skel.o' $hexDump $MaxSpills
     if ($LASTEXITCODE -ne 0) { throw "HVX spill check failed ($LASTEXITCODE)" }
     $soSize = (Get-Item 'build/libqwen4_skel.so').Length
     Write-Output "BUILT_SO: build/libqwen4_skel.so ($soSize bytes)"
+}
+
+if ($BuildVerify) {
+    Write-Output "=== Building Hexagon v79 verify harness (Methods 0..7) ==="
+    $vArgs = @()
+    if ($hexTarget) { $vArgs += $hexTarget }
+    $vArgs += @('-mcpu=hexagonv79', '-mhvx', '-mhvx-length=128b', '-mhvx-ieee-fp') + $hexExtraFlags + @(
+        '-O3', '-fPIC', '-ffreestanding', '-fno-builtin',
+        '-include', 'src/hexagon_v79_qf32_compat.h',
+        '-Wall', '-Wextra', '-c', 'src/test_v79_verify_skel.c', '-o', 'build/test_v79_verify_skel.o'
+    )
+    & $hexClang @vArgs
+    if ($LASTEXITCODE -ne 0) { throw "test_v79_verify_skel clang failed ($LASTEXITCODE)" }
+    $vlldArgs = @('-shared', '-T', 'src/hexagon_skel.lds', '-soname', 'libtest_v79_verify_skel.so', '-o', 'build/libtest_v79_verify_skel.so', 'build/test_v79_verify_skel.o') + $hexExtraObjs
+    & $hexLld @vlldArgs
+    if ($LASTEXITCODE -ne 0) { throw "test_v79_verify_skel ld.lld failed ($LASTEXITCODE)" }
+    $pyCheck | python - 'build/test_v79_verify_skel.o' $hexDump $MaxSpills
+    if ($LASTEXITCODE -ne 0) { throw "test_v79_verify_skel HVX spill check failed ($LASTEXITCODE)" }
+    Write-Output "BUILT_VERIFY_SO: build/libtest_v79_verify_skel.so ($((Get-Item 'build/libtest_v79_verify_skel.so').Length) bytes)"
+
+    & $ndkClang "--target=aarch64-linux-android35" -O3 "-march=armv8.4-a+fp16+i8mm+dotprod+bf16" -Wall -Wextra `
+        src/test_v79_verify.c -lm -ldl -o build/test_v79_verify
+    if ($LASTEXITCODE -ne 0) { throw "test_v79_verify build failed ($LASTEXITCODE)" }
+    Write-Output "BUILT_VERIFY_BIN: build/test_v79_verify ($((Get-Item 'build/test_v79_verify').Length) bytes)"
 }
 
 Write-Output "=== Building ARM64 qwen4_android (NDK $($ndkVer.Name)) ==="

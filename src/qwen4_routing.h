@@ -55,7 +55,7 @@ static inline void q4_routing_cfg_init(q4_routing_cfg_t *c) {
     memset(c, 0, sizeof(*c));
     c->cecar_tau         = 2;
     c->cecar_m           = 16;
-    c->cecar_alpha       = 0.35f;
+    c->cecar_alpha       = 0.15f;
     c->ace_thresh        = 0.06f;
     c->ace_min_k         = 5;
     c->eq4_enable        = -1;
@@ -132,8 +132,8 @@ static inline void q4_route_select_token(
     float inv_sum = 1.0f / (sum_e > 1e-30f ? sum_e : 1e-30f);
     for (int i = 0; i < Q4_N_EXPERTS; i++) p[i] *= inv_sum;
 
-    /* Natural top-max(m_rank, Q4_TOP_K) indices from raw logits for tau-lock, nat_s8, and delta */
-    int nat_need = (m_rank > Q4_TOP_K) ? m_rank : Q4_TOP_K;
+    /* Natural top-max(m_rank, 32) indices from raw logits for tau-lock, nat_s8, delta, and top-32 CECAR bound */
+    int nat_need = (m_rank > 32) ? m_rank : 32;
     uint8_t used_nat[Q4_N_EXPERTS];
     memset(used_nat, 0, sizeof(used_nat));
     int nat_top[Q4_N_EXPERTS];
@@ -146,6 +146,11 @@ static inline void q4_route_select_token(
         nat_top[r] = best;
         if (best >= 0) used_nat[best] = 1;
     }
+
+    float z_top32 = (nat_top[31] >= 0) ? raw_logits[nat_top[31]] : -1e30f;
+    uint8_t in_nat_k[Q4_N_EXPERTS];
+    memset(in_nat_k, 0, sizeof(in_nat_k));
+    for (int r = 0; r < act_k; r++) if (nat_top[r] >= 0) in_nat_k[nat_top[r]] = 1;
 
     float nat_s8 = 0.0f;
     for (int r = 0; r < Q4_TOP_K; r++) {
@@ -181,7 +186,7 @@ static inline void q4_route_select_token(
     }
 
     int use_cecar = (cfg && cfg->cecar_enable && is_resident != NULL);
-    float alpha = cfg ? cfg->cecar_alpha : 0.35f;
+    float alpha = cfg ? cfg->cecar_alpha : 0.15f;
 
     while (sel_k < act_k) {
         int best = -1;
@@ -190,7 +195,7 @@ static inline void q4_route_select_token(
             if (picked[i]) continue;
             if (tail_ram_only && is_resident && !is_resident[i]) continue;
             float sc = raw_logits[i];
-            if (use_cecar && is_resident[i]) {
+            if (use_cecar && is_resident[i] && raw_logits[i] >= z_top32) {
                 float f_norm = freq ? ((float)freq[i] * (1.0f / 255.0f)) : 0.5f;
                 sc += delta * alpha * (0.5f + 0.5f * f_norm);
             }
@@ -242,12 +247,16 @@ static inline void q4_route_select_token(
     }
 
     /* 5. Final combination weights strictly from UNMODIFIED p[e] + EMNLP Eq. 4 calibration */
+    int any_swapped = 0;
     float sum_sr = 0.0f;
-    for (int r = 0; r < sel_k; r++) sum_sr += p[out_idx[r]];
+    for (int r = 0; r < sel_k; r++) {
+        sum_sr += p[out_idx[r]];
+        if (!in_nat_k[out_idx[r]]) any_swapped = 1;
+    }
     if (sum_sr < 1e-12f) sum_sr = 1e-12f;
 
     int eq4_mode = cfg ? cfg->eq4_enable : -1;
-    int use_eq4 = (eq4_mode == 1) || (eq4_mode < 0 && sel_k < Q4_TOP_K);
+    int use_eq4 = (eq4_mode == 1) || (eq4_mode < 0 && (sel_k < Q4_TOP_K || any_swapped));
     /* Eq. 4: (p_i / sum_Sr) * (sum_Sr / sum_S8) = p_i / nat_s8 */
     float denom = use_eq4 ? nat_s8 : sum_sr;
     for (int r = 0; r < sel_k; r++) out_w[r] = p[out_idx[r]] / denom;

@@ -2709,6 +2709,7 @@ typedef struct {
     uint64_t route_toks;
     uint64_t route_k_sum;
     uint64_t last_round_unique_misses;
+    int in_prefill;
     char dense_name_loaded[128];
     int thinking_budget;
 #ifdef Q4_HAS_HEXAGON_NPU
@@ -5456,6 +5457,10 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--spec-p") == 0 && i + 1 < argc) g_spec_p = atoi(argv[++i]);
         else if (strcmp(argv[i], "--pin-perf-cores") == 0) g_pin_perf_cores = 1;
         else if (strcmp(argv[i], "--no-pin-perf-cores") == 0) g_pin_perf_cores = 0;
+        else if (strcmp(argv[i], "--usable") == 0) {
+            /* Daily-driver preset: keep 2+ perf cores & >= 1.8 GB RAM free for Android UI */
+            nthreads = 4; t2_mb = 2048; verify_m = 3;
+        }
         else if (strcmp(argv[i], "--io-threads") == 0 && i + 1 < argc) {
             g_io_threads = atoi(argv[++i]);
             if (g_io_threads < 1) g_io_threads = 1;

@@ -5065,9 +5065,9 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
     uniq_exp_t uexps[Q4_N_EXPERTS];
     int n_uniq = 0;
 
-    /* Deterministic logical cache residency snapshot for Stack 2 (M4) CECAR/ACE/MoE-Spec */
+    /* Deterministic logical cache residency snapshot for Stack 2 (M4) CECAR/ACE/MoE-Spec (lossless during prefill!) */
     expert_cache_t *ec = &m->experts;
-    const int use_m4_route = q4_routing_active(&m->routing);
+    const int use_m4_route = (!m->in_prefill && q4_routing_active(&m->routing));
     uint8_t is_res_snap[Q4_N_EXPERTS], freq_snap[Q4_N_EXPERTS];
     int r_tok_idx[Q4_MAX_BATCH][Q4_TOP_K], r_tok_tau[Q4_MAX_BATCH][Q4_TOP_K], r_tok_k[Q4_MAX_BATCH];
     float r_tok_w[Q4_MAX_BATCH][Q4_TOP_K], r_nat_s8[Q4_MAX_BATCH];
@@ -5492,16 +5492,26 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
             m->p_sh_exp_s += now_s() - ts_g0;
         }
 
+        static int s_npu_moe_pairs = -1;
+        if (s_npu_moe_pairs < 0) {
+            const char *ev = getenv("Q4_NPU_MOE_PAIRS");
+            s_npu_moe_pairs = ev ? atoi(ev) : 24;
+            if (s_npu_moe_pairs < 0) s_npu_moe_pairs = 0;
+            if (s_npu_moe_pairs > Q4_MOE_BATCH_MAX_PAIRS) s_npu_moe_pairs = Q4_MOE_BATCH_MAX_PAIRS;
+        }
+        const int npu_pair_cap = (B >= 3) ? s_npu_moe_pairs : Q4_MOE_BATCH_MAX_PAIRS;
+
         for (int u = 0; u < n_uniq; u++) {
             if (uexps[u].is_miss) continue;
             const uniq_exp_t *ue = &uexps[u];
             int slot = ue->cache_slot;
             uint8_t is_dirty = (slot >= 0 && ec->slot_dirty) ? ec->slot_dirty[slot] : 0;
-            /* Keep total dspqueue tx buffers (1 io_buf + n_dirty_tx) <= 32 (DSP rx_bufs[32] limit) */
+            /* Keep total dspqueue tx buffers (1 io_buf + n_dirty_tx) <= 32 (DSP rx_bufs[32] limit)
+             * and cap NPU pairs so excess Tier-1 hits run in parallel on Oryon CPU cores! */
             if ((!ec->is_exl3 || s_exl3_npu) &&
                 slot >= 0 && slot < ec->n_tier1 &&
                 n_npu < Q4_MOE_BATCH_MAX_EXP &&
-                n_npu_pairs + ue->n_toks <= Q4_MOE_BATCH_MAX_PAIRS &&
+                n_npu_pairs + ue->n_toks <= npu_pair_cap &&
                 n_dirty_tx + (int)is_dirty <= 31) {
                 q4_moe_batch_exp_t me;
                 memset(&me, 0, sizeof(me));
@@ -7253,7 +7263,7 @@ static void run_moe_mlp_macro(q4_model_t *m, int l, const float *x_all, int M, f
  * uses fast micro-batch for short prompts (<=32) and adaptive macro-batches (1024-2048) for long prompts! */
 typedef void (*q4_prefill_progress_fn)(int done, int total, void *ud);
 
-static void q4_prefill_chunked_vis_multi_ex(q4_model_t *m, const int32_t *ids, int n_ids,
+static void q4_prefill_chunked_vis_multi_ex_impl(q4_model_t *m, const int32_t *ids, int n_ids,
                                             const q4_vis_inject_t *vis_arr, int n_vis,
                                             float *last_logits, float *tail_H_out, int tail_cap,
                                             _Atomic int *abort_flag,
@@ -7282,7 +7292,7 @@ static void q4_prefill_chunked_vis_multi_ex(q4_model_t *m, const int32_t *ids, i
             if (n_fast > 0) {
                 m->loop.mode = Q4_LOOP_OFF;
                 int fast_tail_n = (tail_H_out && n_fast > tail_start) ? (n_fast - tail_start) : 0;
-                q4_prefill_chunked_vis_multi_ex(
+                q4_prefill_chunked_vis_multi_ex_impl(
                     m, ids, n_fast, vis_arr, n_vis, NULL,
                     fast_tail_n > 0 ? tail_H_out : NULL, fast_tail_n,
                     abort_flag, progress_cb, progress_ud);
@@ -7468,6 +7478,17 @@ static void q4_prefill_chunked_vis_multi_ex(q4_model_t *m, const int32_t *ids, i
         if (!(abort_flag && atomic_load(abort_flag))) m->state.rope_delta += delta_add;
         free(pos3d);
     }
+}
+
+static void q4_prefill_chunked_vis_multi_ex(q4_model_t *m, const int32_t *ids, int n_ids,
+                                            const q4_vis_inject_t *vis_arr, int n_vis,
+                                            float *last_logits, float *tail_H_out, int tail_cap,
+                                            _Atomic int *abort_flag,
+                                            q4_prefill_progress_fn progress_cb, void *progress_ud) {
+    m->in_prefill = 1;
+    q4_prefill_chunked_vis_multi_ex_impl(m, ids, n_ids, vis_arr, n_vis, last_logits, tail_H_out, tail_cap,
+                                         abort_flag, progress_cb, progress_ud);
+    m->in_prefill = 0;
 }
 
 static void q4_prefill_chunked_vis_ex(q4_model_t *m, const int32_t *ids, int n_ids,

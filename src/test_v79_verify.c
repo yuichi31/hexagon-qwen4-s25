@@ -125,6 +125,80 @@ int main(int argc, char **argv) {
         printf("DUAL_PD_PROBE: FAIL mrc=0x%x rc0=0x%x rc1=0x%x\n", mrc, rc0, rc1);
         return 6;
     }
+    if (argc > 1 && strcmp(argv[1], "--hmx-probe") == 0) {
+        void *lib = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW);
+        if (!lib) { printf("HMX_PROBE: FAIL dlopen\n"); return 1; }
+        int (*sess_ctrl)(uint32_t, void *, uint32_t) = dlsym(lib, "remote_session_control");
+        int (*h_open)(const char *, remote_handle64 *) = dlsym(lib, "remote_handle64_open");
+        int (*h_invoke)(remote_handle64, uint32_t, remote_arg *) = dlsym(lib, "remote_handle64_invoke");
+        int (*h_close)(remote_handle64) = dlsym(lib, "remote_handle64_close");
+        void (*rpcmem_init)(void) = dlsym(lib, "rpcmem_init");
+        void *(*rpcmem_alloc)(int, uint32_t, int) = dlsym(lib, "rpcmem_alloc");
+        void (*rpcmem_free)(void *) = dlsym(lib, "rpcmem_free");
+        struct remote_rpc_control_unsigned_module umod = { CDSP_DOMAIN_ID, 1 };
+        if (sess_ctrl(DSPRPC_CONTROL_UNSIGNED_MODULE, &umod, sizeof(umod)) != 0) return 2;
+        remote_handle64 h = 0;
+        if (h_open("file:///libtest_v79_verify_skel.so?test_v79_verify_skel_handle_invoke&_modver=1.0&_dom=cdsp", &h) != 0) return 3;
+        rpcmem_init();
+        uint32_t *out = rpcmem_alloc(25, 1, 64);
+        memset(out, 0, 64);
+        remote_arg ra[1] = { { .buf = { out, 32 } } };
+        int rc = h_invoke(h, REMOTE_SCALARS_MAKE(7, 0, 1), ra);
+        printf("[HMX_PROBE] invoke_rc=0x%x has_lock_sym=%u has_unlock_sym=%u has_pwr_sym=%u lock_rc=0x%x pwr_rc=0x%x hmx_compiled=%u\n",
+               rc, out[0], out[1], out[2], out[3], out[4], out[5]);
+        rpcmem_free(out);
+        h_close(h);
+        dlclose(lib);
+        return (rc == 0) ? 0 : 4;
+    }
+    if (argc > 1 && strcmp(argv[1], "--q2-probe") == 0) {
+        void *lib = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW);
+        if (!lib) { printf("Q2_PROBE: FAIL dlopen\n"); return 1; }
+        int (*sess_ctrl)(uint32_t, void *, uint32_t) = dlsym(lib, "remote_session_control");
+        int (*h_open)(const char *, remote_handle64 *) = dlsym(lib, "remote_handle64_open");
+        int (*h_invoke)(remote_handle64, uint32_t, remote_arg *) = dlsym(lib, "remote_handle64_invoke");
+        int (*h_close)(remote_handle64) = dlsym(lib, "remote_handle64_close");
+        void (*rpcmem_init)(void) = dlsym(lib, "rpcmem_init");
+        void *(*rpcmem_alloc)(int, uint32_t, int) = dlsym(lib, "rpcmem_alloc");
+        void (*rpcmem_free)(void *) = dlsym(lib, "rpcmem_free");
+        struct remote_rpc_control_unsigned_module umod = { CDSP_DOMAIN_ID, 1 };
+        if (sess_ctrl(DSPRPC_CONTROL_UNSIGNED_MODULE, &umod, sizeof(umod)) != 0) return 2;
+        remote_handle64 h = 0;
+        if (h_open("file:///libtest_v79_verify_skel.so?test_v79_verify_skel_handle_invoke&_modver=1.0&_dom=cdsp", &h) != 0) return 3;
+        rpcmem_init();
+        const size_t q2sz = 983040u;
+        uint8_t *slab = rpcmem_alloc(25, 1, (int)q2sz);
+        float *qx = rpcmem_alloc(25, 1, 6 * 2048 * (int)sizeof(float));
+        float *qy = rpcmem_alloc(25, 1, 6 * 2048 * (int)sizeof(float));
+        uint32_t *qp = rpcmem_alloc(25, 1, 64);
+        uint64_t *qt = rpcmem_alloc(25, 1, 64);
+        uint32_t rng = 0x24681357u;
+        for (int p = 0; p < 3; p++) {
+            uint8_t *pr = slab + (size_t)p * 327680u;
+            for (size_t i = 0; i < 262144u; i++) { rng = rng * 1664525u + 1013904223u; pr[i] = (uint8_t)(rng >> 24); }
+            uint16_t *sp = (uint16_t *)(pr + 262144u);
+            for (size_t i = 0; i < 32768u; i++) sp[i] = f32_to_bf16(0.02f);
+        }
+        for (int i = 0; i < 6 * 2048; i++) { rng = rng * 1664525u + 1013904223u; qx[i] = ((float)(int32_t)(rng >> 16) / 32768.0f) * 0.5f; }
+        const int q2_ms[5] = { 1, 3, 4, 5, 6 };
+        int ok_q2 = 1;
+        for (int ti = 0; ti < 5; ti++) {
+            int M = q2_ms[ti];
+            qp[0] = (uint32_t)M; qp[1] = qp[2] = qp[3] = 0;
+            remote_arg ra[5] = {
+                { .buf = { qp, 16 } }, { .buf = { slab, q2sz } },
+                { .buf = { qx, (size_t)M * 2048u * sizeof(float) } },
+                { .buf = { qy, (size_t)M * 2048u * sizeof(float) } },
+                { .buf = { qt, 16 } },
+            };
+            int rc = h_invoke(h, REMOTE_SCALARS_MAKE(6, 3, 2), ra);
+            printf("[Q2_g32 HVX M=%d] invoke_rc=0x%x dsp=%.3f ms y0=%.5f\n", M, rc, (double)qt[0] / 19200.0, qy[0]);
+            if (rc != 0) ok_q2 = 0;
+        }
+        rpcmem_free(slab); rpcmem_free(qx); rpcmem_free(qy); rpcmem_free(qp); rpcmem_free(qt);
+        h_close(h); dlclose(lib);
+        return ok_q2 ? 0 : 4;
+    }
 #else
     (void)argc; (void)argv;
 #endif
