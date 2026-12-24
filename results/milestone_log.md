@@ -144,5 +144,23 @@ Built and host-verified while `R5CY204B9GB` is disconnected. One clean git branc
 3. **Optional M5 (`Swift-Qwen4`):** Download `ukisai/Swift-Qwen4-35B-A3B` shards, run `scripts/pack_swift_dense.py --alpha 1.0`, push `qwen4_dense_swift_q4.bin`, launch with `--dense-overlay qwen4_dense_swift_q4.bin --thinking-budget 512`.
 4. **Stack 3A → 3B (`Q2_g32`):** Run `pack_q2_from_q4` on `qwen4_experts_q3.bin` → `qwen4_experts_q2.bin` (`~9.38 GiB`), test **Stage 3A** (`--experts qwen4_experts_q3.bin --experts-t2 /data/local/tmp/qwen4/qwen4_experts_q2.bin`) first with `eval_quality_gate.py`, then **Stage 3B** (`--experts qwen4_experts_q2.bin` using `Q4_OP_MOE_Q2_BATCH`).
 
+---
+
+## M4 — Live Quality Gate & 10-Min Thermal Soak (`--usable` Mode)
+
+- **Config:** `--usable` (`4T`, `2048 MB` T2, `Q4_NPU_MOE_PAIRS=24`), `--cecar --cecar-tau 2 --ace /data/local/tmp/qwen4/qwen4_ace.bin --spec-tail-ram-only --max-ufs-miss 2 --evict`, `qwen4_experts_q3.bin`, `dflash2` (`serve` mode clamped `max_vm >= 5` in `qwen4_serve.h:645`, `EVICT` active).
+- **Quality Gate (`results/m4_quality_gate.json`) — PASS:**
+  - **Math probe:** PASS (`10.51 tok/s`)
+  - **Math/Logic suite:** `19/20` (`95.0%`, `100.0%` rel to baseline)
+  - **Coding suite:** **`20/20` (`100.0%`, `100.0%` rel)**, **`0` literal typos** (`c15` PASS), **`avg=8.27 tok/s`** (peak `10.09 tok/s`)
+  - **Tool-Call JSON suite:** `8/10` (`80.0%`, `0` arg mismatches; `t04`/`t05` `missing_tool_call`)
+  - **Multi-turn stability:** `1,300` tok, **`0` loops**, **`lambda_len = 1.0`**
+  - **Memory / cache:** `cache_hit = 91.2%`, `moe_iow_ms = 14.68 ms`, `moe_npu_ms = 10.29 ms`, `dense_ms = 76.27 ms`, `dflash2_accept = 32.2%`, `ram_slots = 2,856`, `mem_avail_mb = 1,278 MB`, `kvswap_pages = 0`.
+- **10-Min Thermal Soak (`results/m4_thermal_soak.json`, 23 turns):**
+  - `min1 = 6.74 tok/s`, **`steady = 5.19 tok/s`** (`+11.6%` vs M3's `4.65 tok/s`), `throttle_drop = 23.04%` (vs M3's `26.0%`)
+  - `chat_avg = 5.34 tok/s`, `code_avg = 5.40 tok/s`, `dense = 32.3–61.8 ms`, `moe_iow = 10.4–15.9 ms`, `hit = 90.3–91.0%`, `df2 = 33.3–40.6%`
+  - `peak_vmrss = 2,256 MB`, **`min_mem_avail = 1,094 MB`**, `max_kvswap = 0`, `max_temp = 71.4°C` (steady `61.0–62.1°C`).
+
+
 
 
