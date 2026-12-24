@@ -5240,7 +5240,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
 
         if (ec->n_slots > 0 && g_batch_dcopy.n_copies < Q4_DCOPY_MAX) {
             if (has_t2) {
-                if (has_tok0 || ue->n_toks >= 2 || cf >= 2) {
+                if (!ec->t2_is_q2 && (has_tok0 || ue->n_toks >= 2 || cf >= 2)) {
                     int vf1 = 999;
                     int v1 = ec_pick_victim_range(ec, 0, ec->n_tier1, pinned, NULL, 0, &vf1);
                     if (v1 >= 0 && (vf1 == 0 || cf >= vf1 + Q4_T1_ADMIT_HYST)) victim = v1;
@@ -5262,7 +5262,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
             uint8_t *demote_dst = NULL;
             int old_k = ec->slot_key[victim];
             if (old_k >= 0) {
-                if (has_t2 && !to_tier2) {
+                if (has_t2 && !ec->t2_is_q2 && !to_tier2) {
                     int old_f = ec->key_freq ? (int)ec->key_freq[old_k] : 1;
                     int vf2 = 999;
                     int v2 = (old_f >= Q4_T1_DEMOTE_MIN) ? ec_pick_victim_range(ec, ec->n_tier1, ec->n_slots, pinned, NULL, 0, &vf2) : -1;
@@ -5312,7 +5312,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
 
         if (ec->n_slots > 0) {
             if (has_t2) {
-                if ((has_tok0 || ue->n_toks >= 2 || cf >= 2) &&
+                if (!ec->t2_is_q2 && (has_tok0 || ue->n_toks >= 2 || cf >= 2) &&
                     n_bounce_used < Q4_TOP_K && ec->direct_bounce[n_bounce_used] &&
                     g_batch_dcopy.n_copies < Q4_DCOPY_MAX) {
                     int vf1 = 999;
@@ -5342,7 +5342,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
                              g_batch_dcopy.n_copies < Q4_DCOPY_MAX);
             int old_k = ec->slot_key[victim];
             if (old_k >= 0) {
-                if (has_t2 && !to_tier2 && can_dcopy) {
+                if (has_t2 && !ec->t2_is_q2 && !to_tier2 && can_dcopy) {
                     int old_f = ec->key_freq ? (int)ec->key_freq[old_k] : 1;
                     int vf2 = 999;
                     int v2 = (old_f >= Q4_T1_DEMOTE_MIN) ? ec_pick_victim_range(ec, ec->n_tier1, ec->n_slots, pinned, NULL, 0, &vf2) : -1;
@@ -5748,7 +5748,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
     if (temp_miss_mem) {
         for (int ri = 0; ri < n_rem_miss; ri++) {
             const uniq_exp_t *ue = &uexps[rem_indices[ri]];
-            if (ue->cache_slot >= 0 && ec->npu_backed && ue->cache_slot < ec->n_tier1 &&
+            if (ue->cache_slot >= 0 && ec->npu_backed && !ec->t2_is_q2 && ue->cache_slot < ec->n_tier1 &&
                 rem_miss_ptrs[ri] >= temp_miss_mem &&
                 rem_miss_ptrs[ri] < temp_miss_mem + (size_t)temp_miss_cnt * ec->expert_stride) {
                 memcpy(ue->host_ptr, rem_miss_ptrs[ri], ec->expert_stride);
@@ -6759,18 +6759,23 @@ static void macro_moe_worker(int tid, int nt, void *vctx) {
 
         if (!ep) {
             int key = w->layer * Q4_N_EXPERTS + ue->exp_id;
-            off_t off = (off_t)ec->file_data_off + (off_t)key * (off_t)ec->expert_stride;
             int ws = ue->warm_slot;
             int direct_t2 = (ws >= 0 && (!ec->npu_backed || ws >= ec->n_tier1));
+            int use_q2_read = (ec->t2_is_q2 && !(ws >= 0 && ws < ec->n_tier1));
+            int r_fd = use_q2_read ? ((ec->t2_fd_direct >= 0) ? ec->t2_fd_direct : ec->t2_fd_normal) : fd;
+            int r_fb = use_q2_read ? ec->t2_fd_normal : ec->fd_normal;
+            size_t r_stride = use_q2_read ? ec->t2_stride : ec->expert_stride;
+            uint64_t r_off0 = use_q2_read ? ec->t2_data_off : ec->file_data_off;
+            off_t off = (off_t)r_off0 + (off_t)key * (off_t)r_stride;
             uint8_t *rd_buf = direct_t2 ? ec->slots[ws].host : local_buf;
             size_t done = 0;
-            while (done < ec->expert_stride) {
-                ssize_t r = pread(fd, rd_buf + done, ec->expert_stride - done, off + (off_t)done);
+            while (done < r_stride) {
+                ssize_t r = pread(r_fd, rd_buf + done, r_stride - done, off + (off_t)done);
                 if (r <= 0) {
-                    if (ec->fd_normal >= 0 && fd != ec->fd_normal) {
+                    if (r_fb >= 0 && r_fd != r_fb) {
                         done = 0;
-                        while (done < ec->expert_stride) {
-                            ssize_t r2 = pread(ec->fd_normal, rd_buf + done, ec->expert_stride - done, off + (off_t)done);
+                        while (done < r_stride) {
+                            ssize_t r2 = pread(r_fb, rd_buf + done, r_stride - done, off + (off_t)done);
                             if (r2 <= 0) { fprintf(stderr, "FATAL: macro pread errno=%d\n", errno); exit(1); }
                             done += (size_t)r2;
                         }
@@ -6781,12 +6786,13 @@ static void macro_moe_worker(int tid, int nt, void *vctx) {
                 done += (size_t)r;
             }
             if (ws >= 0 && !direct_t2) {
-                memcpy(ec->slots[ws].host, rd_buf, ec->expert_stride);
+                memcpy(ec->slots[ws].host, rd_buf, r_stride);
             }
             ep = rd_buf;
         }
 
-        if (ec->is_q2 || (ec->t2_is_q2 && !(ue->cache_slot >= 0 && ue->cache_slot < ec->n_tier1))) {
+        int is_t1_slot = (ue->cache_slot >= 0 && ue->cache_slot < ec->n_tier1) || (!ue->cached_ptr && ue->warm_slot >= 0 && ue->warm_slot < ec->n_tier1);
+        if (ec->is_q2 || (ec->t2_is_q2 && !is_t1_slot)) {
             for (int t0 = 0; t0 < ue->n_toks; t0 += Q4_Q2_MAX_BATCH) {
                 int nt_e = ue->n_toks - t0;
                 if (nt_e > Q4_Q2_MAX_BATCH) nt_e = Q4_Q2_MAX_BATCH;
@@ -7048,7 +7054,7 @@ static void run_moe_mlp_macro(q4_model_t *m, int l, const float *x_all, int M, f
     int t1_warm_jobs[Q4_N_EXPERTS], n_t1_warm = 0;
     int t1_jobs[Q4_N_EXPERTS],  n_t1_jobs  = 0;
 #ifdef Q4_HAS_HEXAGON_NPU
-    int use_npu_moe = (m->npu.enabled && m->npu.dense_npu && ec->npu_backed && ec->n_tier1 > 0 && !ec->is_exl3 && !ec->is_q3 && !ec->is_q2);
+    int use_npu_moe = (m->npu.enabled && m->npu.dense_npu && ec->npu_backed && ec->n_tier1 > 0 && !ec->is_exl3 && !ec->is_q3 && !ec->is_q2 && !ec->t2_is_q2);
     if (use_npu_moe && ec->miss_buf && ec->miss_va && M <= Q4_PREFILL_MACRO_HI) {
         deinterleave_qx_ctx_t qc = { xqs, (q4_moe_qx_t *)(ec->miss_buf + Q4_MISS_QX_OFF), M };
         cpu_pool_run(&m->pool, deinterleave_qx_worker, &qc);

@@ -646,6 +646,7 @@ static int srv_ensure_loaded_locked(void) {
             df2_rc = q4_dflash2_load(&g_srv.df2, &g_srv.model, g_srv.dir, max_vm);
             if (df2_rc == 0) {
                 g_srv.df2.tap_mode = 3;
+                g_srv.df2.verify_m = g_srv.df2_verify_m;
             }
         }
         if (!g_srv.df2.enabled) {

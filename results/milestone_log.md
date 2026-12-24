@@ -161,6 +161,23 @@ Built and host-verified while `R5CY204B9GB` is disconnected. One clean git branc
   - `chat_avg = 5.34 tok/s`, `code_avg = 5.40 tok/s`, `dense = 32.3–61.8 ms`, `moe_iow = 10.4–15.9 ms`, `hit = 90.3–91.0%`, `df2 = 33.3–40.6%`
   - `peak_vmrss = 2,256 MB`, **`min_mem_avail = 1,094 MB`**, `max_kvswap = 0`, `max_temp = 71.4°C` (steady `61.0–62.1°C`).
 
+---
+
+## Stack 3A — Mixed-Precision Tiering (`T1=Q3_g64`, `T2/T3=Q2_g32`) Quality Gate (STOP-LOSS)
+
+- **Fixes applied prior to gate:**
+  - `src/qwen4_batch.h`: Strict Stack 3A tier invariant (`T1` always reads/runs `Q3_g64`, `T2`/misses always read/run `Q2_g32`).
+  - `src/qwen4_serve.h`: Honor `--usable` `verify_m=3` (`g_srv.df2.verify_m = g_srv.df2_verify_m;`).
+  - `src/pack_q2_from_q4.c`: Fixed Q3_g64 dequantization (apply BF16 scale+bias before Q2 quantization; expert 0 verify `cos=0.94438`). Repacked `/data/local/tmp/qwen4/qwen4_experts_q2.bin` (`10,066,333,696 B`, `Q4Q2G321`).
+- **Quality Gate (`results/m6_3a_quality_gate.json`) — FAIL (Rev 5.0 Stop-Loss Triggered):**
+  - `ram_slots = 3,736` (`t1=1,560` Q3 + `t2=2,176` Q2), `cache_hit = 91.7%` (`+0.5%` vs M4), **`moe_iow_ms = 3.38 ms`** (`-77%` vs M4's `14.68 ms`), `moe_npu_ms = 16.72 ms`, `dense_ms = 65.56 ms`, `mem_avail_mb = 1,260 MB`, `kvswap_pages = 0`.
+  - **Math probe:** FAIL (`80 km/h` vs `72 km/h`)
+  - **Math/Logic:** `19/20` (`95.0%`, `100.0%` rel)
+  - **Coding:** **`17/20` (`85.0%` rel — BELOW 95% floor)** (`c01/c03/c05` syntax errors), `0` literal typos (`c13–c20` all PASS), `avg=7.81 tok/s` (`-5.6%` vs M4's `8.27 tok/s`)
+  - **Tool JSON:** `8/10` (`1` arg type mismatch: `'False'!=False`)
+  - **Multi-turn:** `1,175` tok, `0` loops, `lambda_len = 0.904`
+- **Action:** Skipped 10-min soak per Rev 5.0 stop-loss rule. Ready for Step 3 decision (stay on `Q3_g64` for HMX + Swift-Qwen4, or tune Q2).
+
 
 
 

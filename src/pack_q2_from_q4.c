@@ -108,11 +108,21 @@ static void pack_q2_proj_from_any(const uint8_t *src_proj, int is_q3, int M, int
     uint16_t *s_dst = (uint16_t *)(dst_proj + Q4_Q2_PROJ_W2);
     const int ng = K >> 5;
 
+    const uint16_t *q3_s = (const uint16_t *)(src_proj + Q4_Q3_PROJ_W2 + Q4_Q3_PROJ_W1);
+    const uint16_t *q3_b = (const uint16_t *)(src_proj + Q4_Q3_PROJ_W2 + Q4_Q3_PROJ_W1 + Q4_Q3_PROJ_S);
+    const int ng64 = K >> 6;
+
     for (int r = 0; r < M; r++) {
         for (int g = 0; g < ng; g++) {
             float vals[32];
             if (is_q3) {
-                for (int i = 0; i < 32; i++) vals[i] = q4_q3_unpack_one(src_proj, M, K, r, g * 32 + i);
+                size_t g64_idx = (size_t)r * (size_t)ng64 + (size_t)(g >> 1);
+                float sc = q4_q3_bf16_to_f32(q3_s[g64_idx]);
+                float bi = q4_q3_bf16_to_f32(q3_b[g64_idx]);
+                for (int i = 0; i < 32; i++) {
+                    uint8_t q3 = q4_q3_unpack_one(src_proj, M, K, r, g * 32 + i);
+                    vals[i] = (float)q3 * sc + bi;
+                }
             } else {
                 dequant_q4_g64_row32(src_proj, K, r, g, vals);
             }
@@ -178,6 +188,34 @@ static void *pack_worker(void *arg) {
         if (nr != c->in_stride) { fprintf(stderr, "Short read at idx=%u\n", idx); break; }
 
         pack_q2_slab(src, c->is_q3, dst);
+        if (idx == 0) {
+            const uint16_t *q3_s = (const uint16_t *)(src + Q4_Q3_PROJ_W2 + Q4_Q3_PROJ_W1);
+            const uint16_t *q3_b = (const uint16_t *)(src + Q4_Q3_PROJ_W2 + Q4_Q3_PROJ_W1 + Q4_Q3_PROJ_S);
+            double dot = 0.0, na = 0.0, nb = 0.0;
+            float min_v = 1e30f, max_v = -1e30f;
+            for (int r = 0; r < 64; r++) {
+                for (int k = 0; k < 2048; k++) {
+                    float a;
+                    if (c->is_q3) {
+                        size_t gi = (size_t)r * 32u + (size_t)(k >> 6);
+                        a = (float)q4_q3_unpack_one(src, 512, 2048, r, k) * q4_q3_bf16_to_f32(q3_s[gi]) + q4_q3_bf16_to_f32(q3_b[gi]);
+                    } else {
+                        float tmp32[32];
+                        dequant_q4_g64_row32(src, 2048, r, k >> 5, tmp32);
+                        a = tmp32[k & 31];
+                    }
+                    float b = q4_q2_unpack_one(dst, 512, 2048, r, k);
+                    if (a < min_v) min_v = a;
+                    if (a > max_v) max_v = a;
+                    dot += (double)a * (double)b;
+                    na  += (double)a * (double)a;
+                    nb  += (double)b * (double)b;
+                }
+            }
+            double cos_sim = (na > 0.0 && nb > 0.0) ? (dot / sqrt(na * nb)) : 0.0;
+            printf("[Q2_g32] expert 0 gate verify: cos=%.5f (min_orig=%.4f max_orig=%.4f)\n", cos_sim, min_v, max_v);
+            fflush(stdout);
+        }
 
         pthread_mutex_lock(&c->io_mu);
         fseek(c->fo, (long)(Q4_Q2_HDR_BYTES + (uint64_t)idx * Q4_Q2_SLAB_BYTES), SEEK_SET);

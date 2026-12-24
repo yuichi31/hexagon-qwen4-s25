@@ -1,0 +1,616 @@
+{
+  "url": "http://127.0.0.1:8765",
+  "timestamp": "2026-12-25T00:38:25+0800",
+  "math_probe": {
+    "pass": false,
+    "tokens": 81,
+    "tok_s": 9.87,
+    "text": "**Average speed = 80 km/h**\n\n**Steps:**\n\n1. **Total distance:** 120 + 60 = **180 km**\n2. **Total time:** 1.5 + 1 = **2.5 hours**\n3. **Average speed:** 180 \u00f7 2.5 = **80 km/h**"
+  },
+  "math_logic": [
+    {
+      "id": "m01",
+      "expected": "888",
+      "pass": true,
+      "tokens": 3,
+      "tok_s": 4.45,
+      "text": "888"
+    },
+    {
+      "id": "m02",
+      "expected": "121",
+      "pass": true,
+      "tokens": 35,
+      "tok_s": 8.44,
+      "text": "1024 / 16 = 64\n19 * 3 = 57\n64 + 57 = **121**"
+    },
+    {
+      "id": "m03",
+      "expected": "69",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 2.26,
+      "text": "69"
+    },
+    {
+      "id": "m04",
+      "expected": "17",
+      "pass": true,
+      "tokens": 34,
+      "tok_s": 9.86,
+      "text": "5x - 17 = 68\n5x = 68 + 17\n5x = 85\nx = 17"
+    },
+    {
+      "id": "m05",
+      "expected": "12",
+      "pass": true,
+      "tokens": 50,
+      "tok_s": 10.28,
+      "text": "1000 \u00f7 13 = 76 remainder 1000 \u2212 76\u00d713 = 1000 \u2212 988 = **12**\n\nThe remainder is **12**."
+    },
+    {
+      "id": "m06",
+      "expected": "56",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 2.59,
+      "text": "56"
+    },
+    {
+      "id": "m07",
+      "expected": "176",
+      "pass": true,
+      "tokens": 54,
+      "tok_s": 9.61,
+      "text": "Perimeter = 2(length + width) = 54, so length + width = 27.\nWidth = 27 \u2212 16 = 11.\nArea = 16 \u00d7 11 = **176**"
+    },
+    {
+      "id": "m08",
+      "expected": "210",
+      "pass": true,
+      "tokens": 3,
+      "tok_s": 4.72,
+      "text": "210"
+    },
+    {
+      "id": "m09",
+      "expected": "10",
+      "pass": true,
+      "tokens": 94,
+      "tok_s": 8.11,
+      "text": "8\n\nThis is an inverse proportion problem: more workers means fewer days. Using the relationship $W_1 \\times D_1 = W_2 \\times D_2$:\n\n$$4 \\times 15 = 6 \\times D_2$$\n\n$$D_2 = \\frac{4 \\times 15}{6} = \\frac{60}{6} = 10$$\n\nThe answer is **10**."
+    },
+    {
+      "id": "m10",
+      "expected": "12600",
+      "pass": true,
+      "tokens": 30,
+      "tok_s": 9.05,
+      "text": "3.5 hours \u00d7 3600 seconds per hour = 12600 seconds.\n\n**12600**"
+    },
+    {
+      "id": "m11",
+      "expected": "1792",
+      "pass": true,
+      "tokens": 36,
+      "tok_s": 8.12,
+      "text": "2^11 = 2048\n2^8 = 256\n2048 \u2212 256 = **1792**"
+    },
+    {
+      "id": "m12",
+      "expected": "63",
+      "pass": true,
+      "tokens": 72,
+      "tok_s": 9.42,
+      "text": "a_1 = 3\na_2 = 2\u00b73 + 1 = 7\na_3 = 2\u00b77 + 1 = 15\na_4 = 2\u00b715 + 1 = 31\na_5 = 2\u00b731 + 1 = **63**"
+    },
+    {
+      "id": "m13",
+      "expected": "100",
+      "pass": true,
+      "tokens": 77,
+      "tok_s": 7.53,
+      "text": "**80**\n\nThe original price was $100. After a 20% discount, the price becomes $100 \u00d7 0.8 = $80.\n\nWait \u2014 let me re-read the question. It says \"give only the integer,\" and the question asks for the **original price**.\n\nThe original price is **100**."
+    },
+    {
+      "id": "m14",
+      "expected": "42",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 2.33,
+      "text": "42"
+    },
+    {
+      "id": "m15",
+      "expected": "36",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 2.32,
+      "text": "36"
+    },
+    {
+      "id": "m16",
+      "expected": "15",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 2.3,
+      "text": "15"
+    },
+    {
+      "id": "m17",
+      "expected": "3",
+      "pass": true,
+      "tokens": 23,
+      "tok_s": 9.41,
+      "text": "17 \u00d7 19 = 323\n\n323 mod 10 = **3**"
+    },
+    {
+      "id": "m18",
+      "expected": "Carol",
+      "pass": true,
+      "tokens": 1,
+      "tok_s": 4.27,
+      "text": "Carol"
+    },
+    {
+      "id": "m19",
+      "expected": "16",
+      "pass": true,
+      "tokens": 95,
+      "tok_s": 8.06,
+      "text": "**16**\n\nTo address 65536 distinct bytes, you need enough bits to uniquely identify each one. Since 2^16 = 65536, exactly 16 bits suffice (and 2^16 distinct values cover the 65536 bytes). Fewer bits (15) would only cover 32768, which is insufficient.\n\nSo the answer is **16**."
+    },
+    {
+      "id": "m20",
+      "expected": "10240",
+      "pass": false,
+      "tokens": 2,
+      "tok_s": 2.38,
+      "text": "10"
+    }
+  ],
+  "coding": [
+    {
+      "id": "c01",
+      "lang": "py",
+      "pass": false,
+      "detail": "IndentationError: expected an indented block after 'else' statement on line 9",
+      "tokens": 93,
+      "tok_s": 10.08,
+      "text": "```python\ndef binary_search(arr, target):\n    low, high = 0, len(arr) - 1\n    while low <= high:\n        mid = (low + high) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            low = mid + 1\n        else:\n        high = mid - 1\n    return -1\n```"
+    },
+    {
+      "id": "c02",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 118,
+      "tok_s": 9.27,
+      "text": "```python\ndef is_palindrome(s):\n    filtered = [c for c in s if c.isalnum()]\n    normalized = ''.join(filtered).lower()\n    return normalized == normalized[::-1]\n```\n\nWait, let me reconsider. The cleanest approach:\n\n```python\ndef is_palindrome(s):\n    filtered = ''.join(c for c in s if c.isalnum()).lower()\n    return filtered == filtered[::-1]\n```\n\nThis filters out non-alphanumeric characters, converts to lowercase, then checks if the result equals its reverse."
+    },
+    {
+      "id": "c03",
+      "lang": "py",
+      "pass": false,
+      "detail": "SyntaxError: invalid syntax",
+      "tokens": 192,
+      "tok_s": 8.3,
+      "text": "```python\ndef merge_intervals(intervals):\n    if not intervals:\n        return []\n    intervals.sort()\n    merged = [intervals[0][:]\n    for i in range(1, len(intervals)):\n        if intervals[i][0] <= merged[-1][1]:\n            merged[-1][1] = max(merged[-1][1], intervals[i][1])\n        else:\n            merged.append(intervals[i][:]\n    return merged\n```\n\nWait \u2014 I need to fix the syntax. Here is the corrected version:\n\n```python\ndef merge_intervals(intervals):\n    if not intervals:\n        return []\n    intervals.sort()\n    merged = [intervals[0][:]\n    for i in range(1, len(intervals)):\n        if intervals[i][0] <= merged[-1][1]:\n            merged[-1][1]"
+    },
+    {
+      "id": "c04",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 43,
+      "tok_s": 7.62,
+      "text": "```python\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```"
+    },
+    {
+      "id": "c05",
+      "lang": "py",
+      "pass": false,
+      "detail": "SyntaxError: closing parenthesis ')' does not match opening parenthesis '['",
+      "tokens": 192,
+      "tok_s": 8.72,
+      "text": "```python\ndef rle_encode(s):\n    if not s:\n        return ''\n    result = []\n    i = 0\n    while i < len(s):\n        j = i\n        while j < len(s) and s[j] == s[i]:\n            j += 1\n        result.append(s[i) + str(j - i)\n        i = j\n    return ''.join(result)\n```\n\nWait, that has a syntax error. Let me fix it:\n\n```python\ndef rle_encode(s):\n    if not s:\n        return ''\n    result = []\n    i = 0\n    while i < len(s):\n        j = i\n        while j < len(s) and s[j] == s[i]:\n            j += 1\n        result.append(s[i] + str(j - i))\n        i = j\n   "
+    },
+    {
+      "id": "c06",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 27,
+      "tok_s": 6.61,
+      "text": "```python\ndef align_up(n, alignment):\n    return (n + alignment - 1) // alignment * alignment\n```"
+    },
+    {
+      "id": "c07",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 192,
+      "tok_s": 7.94,
+      "text": "```python\ndef balanced_parens(s):\n    stack = []\n    pairs = {')': '(', ']': '[', '}': '{'}\n    opens = {'(', '[', '{'}\n    for ch in s:\n        if ch in opens:\n            stack.append(ch)\n        elif ch in pairs:\n            if not stack or stack[-1] != pairs[ch]:\n                return False\n            stack.pop()\n    return not stack\n```\n\nWait, I need to reconsider \u2014 the problem says \"(), [], {} in s are properly balanced and nested.\" This could mean all bracket types must be balanced. Let me write a cleaner version:\n\n```python\ndef balanced_parens(s):\n    stack = []\n    pairs = {')': '(', ']': '[', '}': '{'}\n    opens = {'(', '[', '{'}\n    for ch in s:\n        if"
+    },
+    {
+      "id": "c08",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 78,
+      "tok_s": 7.86,
+      "text": "```python\ndef clamp(x, lo, hi):\n    return max(lo, min(hi, x))\n```\n\nThis function returns `x` clamped between `lo` and `hi`. If `x` is below `lo`, it returns `lo`; if `x` is above `hi`, it returns `hi`; otherwise it returns `x` unchanged."
+    },
+    {
+      "id": "c09",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 52,
+      "tok_s": 8.07,
+      "text": "```python\ndef flatten(nested):\n    result = []\n    for item in nested:\n        if isinstance(item, list):\n            result.extend(flatten(item))\n        else:\n            result.append(item)\n    return result\n```"
+    },
+    {
+      "id": "c10",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 109,
+      "tok_s": 8.34,
+      "text": "```python\ndef unique_preserve_order(items):\n    seen = set()\n    result = []\n    for item in items:\n        if item not in seen:\n            seen.add(item)\n            result.append(item)\n    return result\n```\n\n```python\ndef unique_preserve_order(items):\n    seen = set()\n    result = []\n    for item in items:\n        if item not in seen:\n            seen.add(item)\n            result.append(item)\n    return result\n```"
+    },
+    {
+      "id": "c11",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 33,
+      "tok_s": 8.89,
+      "text": "```python\ndef gcd(a, b):\n    while b:\n        a, b = b, a % b\n    return abs(a)\n```"
+    },
+    {
+      "id": "c12",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 34,
+      "tok_s": 8.1,
+      "text": "```python\ndef chunk_list(lst, size):\n    return [lst[i:i + size] for i in range(0, len(lst), size)]\n```"
+    },
+    {
+      "id": "c13",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 41,
+      "tok_s": 7.23,
+      "text": "```c\nsize_t q4_align4096_bytes(size_t n) {\n    return (n + 4095) & ~4095;\n}\n```"
+    },
+    {
+      "id": "c14",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 43,
+      "tok_s": 7.15,
+      "text": "```c\n#define HEX_CLAMP_I8(x) ((x) < -127 ? -127 : ((x) > 127 ? 127 : (x))\n```"
+    },
+    {
+      "id": "c15",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 52,
+      "tok_s": 6.48,
+      "text": "```bash\nunset LD_LIBRARY_PATH && ADSP_LIBRARY_PATH='/data/local/tmp;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp' /data/local/tmp/qwen4_android --dir /data/local/tmp/qwen4\n```"
+    },
+    {
+      "id": "c16",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 42,
+      "tok_s": 7.55,
+      "text": "```c\ntypedef struct {\n    uint32_t magic;\n    uint32_t layer_id;\n    uint64_t file_off;\n} q4_slot_hdr_t;\n```"
+    },
+    {
+      "id": "c17",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 76,
+      "tok_s": 6.75,
+      "text": "```c\n#include <fcntl.h>\n\nint open_config_v2(void) {\n    return open(\"/data/local/tmp/qwen4/config_v2.json\", O_RDONLY);\n}\n```\n\nNote: `open` is declared in `<fcntl.h>`, so the caller should include that header. The function returns the file descriptor, or `-1` on error."
+    },
+    {
+      "id": "c18",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 38,
+      "tok_s": 8.35,
+      "text": "```c\n#include <stdint.h>\n\nint q4_popcount_u64(uint64_t x) {\n    return __builtin_popcountll(x);\n}\n```"
+    },
+    {
+      "id": "c19",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 29,
+      "tok_s": 5.89,
+      "text": "adb -s R5CY204B9GB pull /data/local/tmp/results/router_trace_v2.bin results/router_trace_v2.bin"
+    },
+    {
+      "id": "c20",
+      "lang": "c_lit",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 192,
+      "tok_s": 7.08,
+      "text": "```c\n#include <stdint.h>\n\nint q4_is_aligned_64(const void *p) {\n    return ((uintptr_t)p & 63u) == 0;\n}\n```\n\nWait \u2014 the user asked for a function that *checks* alignment, but the expression `((uintptr_t)p & 63u) == 0` is a boolean condition, not a function. The function should return whether the pointer is aligned to 64 bytes. Let me reconsider.\n\nActually, the user explicitly said \"checking if `((uintptr_t)p & 63u) == 0`\" \u2014 so the function should return that boolean result. But `q4_is_aligned_64` implies it returns a bool. Let me provide the correct version:\n\n```c\n#include <stdint.h>\n#include <stdbool.h>\n\nbool q4_is_aligned_64(const void *p"
+    }
+  ],
+  "tool_json": [
+    {
+      "id": "t01",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "read_device_file",
+        "arguments": {
+          "path": "/data/local/tmp/qwen4/qwen4_tok.bin",
+          "max_bytes": 4096
+        }
+      },
+      "wall_s": 31.1
+    },
+    {
+      "id": "t02",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "run_ufs_bench",
+        "arguments": {
+          "file": "/data/local/tmp/qwen4/qwen4_experts_q3.bin",
+          "threads": 4,
+          "direct": true
+        }
+      },
+      "wall_s": 32.137
+    },
+    {
+      "id": "t03",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "set_server_config",
+        "arguments": {
+          "t2_mb": 2560,
+          "verify_m": 5,
+          "pin_perf_cores": true
+        }
+      },
+      "wall_s": 30.289
+    },
+    {
+      "id": "t04",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "check_thermal_zone",
+        "arguments": {
+          "zone": "thermal_zone12",
+          "unit": "C"
+        }
+      },
+      "wall_s": 31.732
+    },
+    {
+      "id": "t05",
+      "pass": false,
+      "detail": "missing_tool_call",
+      "parsed": null,
+      "wall_s": 48.085
+    },
+    {
+      "id": "t06",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "run_ufs_bench",
+        "arguments": {
+          "file": "/data/local/tmp/qwen4/qwen4_engram.bin",
+          "threads": 2,
+          "direct": true
+        }
+      },
+      "wall_s": 30.662
+    },
+    {
+      "id": "t07",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "set_server_config",
+        "arguments": {
+          "t2_mb": 2048,
+          "verify_m": 3,
+          "pin_perf_cores": false
+        }
+      },
+      "wall_s": 34.09
+    },
+    {
+      "id": "t08",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "read_device_file",
+        "arguments": {
+          "path": "/data/local/tmp/backup_stock/libqwen4_skel.so",
+          "max_bytes": 1024
+        }
+      },
+      "wall_s": 30.01
+    },
+    {
+      "id": "t09",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "check_thermal_zone",
+        "arguments": {
+          "zone": "cpu-0-0",
+          "unit": "C"
+        }
+      },
+      "wall_s": 27.256
+    },
+    {
+      "id": "t10",
+      "pass": false,
+      "detail": "tool_calls:direct:'False'!=False",
+      "parsed": {
+        "name": "run_ufs_bench",
+        "arguments": {
+          "file": "/data/local/tmp/qwen4/qwen4_dense_q4.bin",
+          "threads": 3,
+          "direct": "False"
+        }
+      },
+      "wall_s": 35.491
+    }
+  ],
+  "multiturn": [
+    {
+      "turn": 1,
+      "tokens": 260,
+      "tok_s": 6.19,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0237,
+        "reasons": []
+      },
+      "text": "# Lock-Free SPSC Ring Buffer: Memory Ordering in Depth\n\n## The Core Idea\n\nA single-producer single-consumer ring buffer avoids locks entirely by exploiting the fundamental guarantee: **only one thread writes each index**. This means the producer and consumer never race on the same variable \u2014 they only need to *synchronize their visibility* of each other's progress.\n\n## The Data Structure\n\n```c\ntypedef struct {\n    int *slots;       // circular array of slots\n    int capacity;      // number of slots\n    int head;           // write position (producer only)\n    int tail;           // read position (consumer only)\n    atomic_int head;   // atomic version visible to consumer\n    atomic_int tail;   // atomic version visible to producer\n} ring_buffer_t;\n```\n\nThe key trick: **each index has two versions** \u2014 a plain `int` that the owning thread uses exclusively, and an `atomic_int` that the *other* thread reads. This eliminates contention on the indices themselves.\n\n## The Two-Variable Pattern\n\nThis is the heart of the design. Each index is duplicated:\n\n| Variable | Written by | Read by |\n|---|---|---|\n| `head` (plain"
+    },
+    {
+      "turn": 2,
+      "tokens": 260,
+      "tok_s": 6.68,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0,
+        "reasons": []
+      },
+      "text": "# Complete C11 SPSC Ring Buffer Implementation\n\n## Full Implementation\n\n```c\n#include <stdatomic.h>\n#include <stdint.h>\n#include <stdbool.h>\n#include <stdlib.h>\n\ntypedef struct {\n    uint32_t *slots;\n    uint32_t capacity;\n    uint32_t mask;          // power-of-two mask for wrapping\n    atomic_uint head;       // atomic head visible to consumer\n    atomic_uint tail;        // atomic tail visible to producer\n    uint32_t head_local;     // plain head used by producer\n    uint32_t tail_local;     // plain tail used by consumer\n} spsc_ring_t;\n\n// Initialize: capacity must be a power of two\nspsc_ring_t *spsc_ring_create(uint32_t capacity) {\n    spsc_ring_t *r = calloc(1, sizeof(*r);\n    if (!r) return NULL;\n\n    r->slots = calloc(capacity, sizeof(uint32_t);\n    if (!r->slots) {\n        free(r);\n        return NULL;\n    }\n\n    r->capacity = capacity;\n    r->mask = capacity - 1;\n    atomic_store_exp"
+    },
+    {
+      "turn": 3,
+      "tokens": 260,
+      "tok_s": 5.18,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0138,
+        "reasons": []
+      },
+      "text": "# Batch Push Helper & False-Sharing Analysis\n\n## Batch Push Helper\n\nThe batch helper pushes up to `n` items into the ring in one atomic \"commit\" step. The key insight is that the consumer sees the batch as a contiguous block \u2014 it reads `tail` once, then drains all items up to the new `tail` value.\n\n```c\n// Push up to n items. Returns the count actually pushed.\n// The producer writes items into slots, then updates tail atomically.\n// Consumer sees the new tail and drains the batch.\nuint32_t spsc_ring_push_batch(spsc_ring_t *r, const uint32_t *items, uint32_t n) {\n    uint32_t head = atomic_load_explicit(&r->head, memory_order_relaxed);\n    uint32_t tail = atomic_load_explicit(&r->tail, memory_order_relaxed);\n\n    uint32_t free = r->capacity - (tail - head);\n    uint32_t count = free > n ? free : n;\n\n    uint32_t new_tail = tail + count;\n\n    // Write items into slots \u2014 no atomic needed, producer is sole writer\n    for (uint32"
+    },
+    {
+      "turn": 4,
+      "tokens": 260,
+      "tok_s": 5.91,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0,
+        "reasons": []
+      },
+      "text": "# Unit-Test with Two Pthreads: FIFO Order & Zero Lost Items\n\n## Test Strategy\n\nThe test spawns a producer thread and a consumer thread. The producer pushes a known sequence of `uint32_t` values (0, 1, 2, ... N-1) into the ring. The consumer pops them and verifies:\n\n1. **FIFO order** \u2014 items come out in exact ascending order.\n2. **Zero lost items** \u2014 the consumer receives exactly N items, no duplicates, no gaps.\n\n## Test Code\n\n```c\n#include <pthread.h>\n#include <stdio.h>\n#include <assert.h>\n#include <stdatomic.h>\n\n#define N 1000000\n\ntypedef struct {\n    spsc_ring_t *ring;\n    uint32_t *expected;   // expected sequence: 0,1,2,...\n    uint32_t *received;   // what the consumer actually got\n    uint32_t count;\n} test_ctx_t;\n\n// Producer: push 0..N-1 into the ring\nvoid *producer(void *arg) {\n    test_ctx_t *ctx = (test_ctx_t *)arg;\n    for (uint3"
+    },
+    {
+      "turn": 5,
+      "tokens": 135,
+      "tok_s": 5.09,
+      "loop": {
+        "has_loop": false,
+        "trigram_rep_ratio": 0.0,
+        "reasons": []
+      },
+      "text": "# Three Critical Edge Cases: ARM64 \u2194 DSP Shared Memory\n\nWhen deploying a lock-free SPSC ring buffer across an ARM64 host and a DSP (e.g., TI C6000, Cadence Tensilica, or a DSP core in a heterogeneous SoC) via shared memory, the following edge cases dominate correctness and performance risk.\n\n---\n\n## 1. Weak Memory Model \u2014 ARM64 vs DSP\n\nARM64 uses a **weak memory model** (relaxed by default, with acquire/release only where needed). Many DSP cores (e.g., TI C6x, some DSPs in Qualcomm/Infineo"
+    }
+  ],
+  "status": {
+    "ok": true,
+    "loaded": true,
+    "loading": false,
+    "busy": false,
+    "mode": "4bit",
+    "mtp": false,
+    "mtp_accept": 0.0,
+    "npu_ready": true,
+    "standalone_npu": false,
+    "qsa_active": false,
+    "vision_ready": true,
+    "embed_bf16": false,
+    "engram_bf16": false,
+    "loop_available": false,
+    "loop_mode": "off",
+    "model_dir": "/data/local/tmp/qwen4",
+    "model_fp": "62b00b53",
+    "state_id": "",
+    "tok_s": 5.09,
+    "dense_ms": 65.56,
+    "moe_iow_ms": 3.38,
+    "moe_npu_ms": 16.72,
+    "pin_perf_cores": true,
+    "io_threads": 6,
+    "pos": 1364,
+    "max_seq": 131072,
+    "cache_hit": 91.7,
+    "mem_avail_mb": 1260,
+    "t1_slots": 1560,
+    "t2_slots": 2176,
+    "ram_slots": 3736,
+    "dflash2_ready": true,
+    "dflash2_verify_m": 3,
+    "dflash2_accept_pct": 36.6,
+    "exl3_active": false,
+    "kvswap_pages": 0,
+    "spec_hit_rate": 31.1,
+    "cecar": true,
+    "ace": true,
+    "k_eff": 7.66,
+    "unique_misses_round": 27,
+    "dense_file": "qwen4_dense_q4.bin",
+    "adp": "62/46/55/0"
+  },
+  "summary": {
+    "math_probe_pass": false,
+    "math_logic_pass": 19,
+    "math_logic_total": 20,
+    "math_logic_pct": 95.0,
+    "coding_pass": 17,
+    "coding_total": 20,
+    "coding_pct": 85.0,
+    "coding_literal_typos": 0,
+    "tool_json_pass": 8,
+    "tool_json_total": 10,
+    "tool_json_pct": 80.0,
+    "tool_mismatches": 1,
+    "multiturn_tokens": 1175,
+    "multiturn_loops": 0,
+    "avg_tok_s_math": 6.28,
+    "avg_tok_s_code": 7.81,
+    "cache_hit": 91.7,
+    "dflash2_accept_pct": 36.6,
+    "ram_slots": 3736,
+    "mem_avail_mb": 1260,
+    "kvswap_pages": 0,
+    "dense_ms": 65.56,
+    "moe_iow_ms": 3.38,
+    "moe_npu_ms": 16.72,
+    "math_rel_pct": 100.0,
+    "coding_rel_pct": 85.0,
+    "lambda_len": 0.904
+  }
+}
