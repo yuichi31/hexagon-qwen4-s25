@@ -114,10 +114,17 @@ static void test_evict_dynamic_m(void) {
     cfg.evict_prob_thresh = 0.45f;
     cfg.evict_miss_thresh = 60;
 
+    /* High acceptance (>= 0.65): EVICT must NOT contract even on low prob or high misses */
     assert(q4_evict_choose_m(5, 0.90f, 0.80f, 20, &cfg) == 5);
-    assert(q4_evict_choose_m(5, 0.90f, 0.35f, 20, &cfg) == 3);
-    assert(q4_evict_choose_m(5, 0.90f, 0.15f, 20, &cfg) == 2);
-    assert(q4_evict_choose_m(5, 0.90f, 0.80f, 75, &cfg) == 2);
+    assert(q4_evict_choose_m(5, 0.90f, 0.35f, 20, &cfg) == 5);
+    assert(q4_evict_choose_m(5, 0.90f, 0.15f, 20, &cfg) == 5);
+    assert(q4_evict_choose_m(5, 0.90f, 0.80f, 75, &cfg) == 5);
+    assert(q4_evict_choose_m(5, 0.72f, 0.35f, 75, &cfg) == 4);
+    /* Low acceptance (< 0.65): EVICT contracts on low prob or high unique misses */
+    assert(q4_evict_choose_m(5, 0.55f, 0.80f, 20, &cfg) == 3);
+    assert(q4_evict_choose_m(5, 0.55f, 0.35f, 20, &cfg) == 3);
+    assert(q4_evict_choose_m(5, 0.55f, 0.15f, 20, &cfg) == 2);
+    assert(q4_evict_choose_m(5, 0.55f, 0.80f, 75, &cfg) == 2);
     printf("[PASS] test_evict_dynamic_m\n");
 }
 

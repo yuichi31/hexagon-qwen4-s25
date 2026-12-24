@@ -5341,6 +5341,7 @@ static char g_cli_ace_path[512] = "";
 static int  g_cli_thinking_budget = 0;
 static char g_cli_dense_overlay[256] = "";
 static char g_cli_experts_t2[512] = "";
+static int  g_cli_df2_tap_mode = 3;
 
 #include "qwen4_batch.h"
 #include "qwen4_vision.h"
@@ -5380,7 +5381,7 @@ int main(int argc, char **argv) {
     int use_dflash2 = 0;
     int use_csv_decode = 0, use_csv_verify = 0;
     int verify_m = 3;
-    int df2_tap_mode = 0;
+    int df2_tap_mode = 3;
     const char *parity_dump_path = NULL;
     q4_routing_cfg_t cli_routing;
     q4_routing_cfg_init(&cli_routing);
@@ -5481,6 +5482,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--cecar-alpha") == 0 && i + 1 < argc) cli_routing.cecar_alpha = (float)atof(argv[++i]);
         else if (strcmp(argv[i], "--ace") == 0 && i + 1 < argc) { cli_routing.ace_enable = 1; ace_path = argv[++i]; }
         else if (strcmp(argv[i], "--ace-thresh") == 0 && i + 1 < argc) cli_routing.ace_thresh = (float)atof(argv[++i]);
+        else if (strcmp(argv[i], "--ace-rel") == 0 && i + 1 < argc) cli_routing.ace_rel_thresh = (float)atof(argv[++i]);
         else if (strcmp(argv[i], "--ace-min-k") == 0 && i + 1 < argc) cli_routing.ace_min_k = atoi(argv[++i]);
         else if (strcmp(argv[i], "--spec-tail-ram-only") == 0) cli_routing.spec_tail_ram_only = 1;
         else if (strcmp(argv[i], "--max-ufs-miss") == 0 && i + 1 < argc) cli_routing.max_ufs_miss = atoi(argv[++i]);
@@ -5640,6 +5642,7 @@ int main(int argc, char **argv) {
         if (dense_overlay_name) snprintf(g_cli_dense_overlay, sizeof(g_cli_dense_overlay), "%s", dense_overlay_name);
         if (experts_t2_path) snprintf(g_cli_experts_t2, sizeof(g_cli_experts_t2), "%s", experts_t2_path);
         int srv_df2 = (use_dflash2 == -1) ? 0 : 1;
+        g_cli_df2_tap_mode = df2_tap_mode;
         return run_http_server_cfg(serve_port, dir, dense_name, dir, nthreads, cache_mb, max_seq,
                                    use_npu, npu_moe_only, 0, t2_mb, verify_m, srv_df2, npu_hc, npu_gemm_out);
     }
@@ -5851,7 +5854,7 @@ int main(int argc, char **argv) {
     if (use_dflash2 && df2.enabled) {
         /* Capture prompt taps via unified batched prefill (exact same prefill path as M=1 & MTP!) */
         df2_prefill_taps = (float *)calloc((size_t)n_ids * Q4_DFLASH2_N_TAPS * Q4_DFLASH2_HIDDEN, sizeof(float));
-        if (df2_prefill_taps && n_ids <= 256) {
+        if (df2_prefill_taps && n_ids <= 512) {
             g_df2_tap_dst = df2_prefill_taps;
             g_df2_tap_base = 0;
             q4_prefill_chunked_vis_ex(&m, ids, n_ids, vis_inj.emb ? &vis_inj : NULL, logits, tail_H, n_tail, NULL, NULL, NULL);

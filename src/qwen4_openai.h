@@ -660,7 +660,7 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     double tpf0 = now_s();
     float *df2_prefill_taps = NULL;
     int df2_base_pos = g_srv.df2.kv_pos;
-    if (use_df2 && prefill_n <= Q4_MAX_BATCH) {
+    if (use_df2 && prefill_n <= 512) {
         df2_prefill_taps = (float *)calloc((size_t)prefill_n * Q4_DFLASH2_N_TAPS * Q4_DFLASH2_HIDDEN, sizeof(float));
         if (df2_prefill_taps) { g_df2_tap_dst = df2_prefill_taps; g_df2_tap_base = 0; }
     } else if (use_df2) {
@@ -674,8 +674,8 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     q4_prefill_chunked_vis_multi_ex(m, prefill_ids, prefill_n, NULL, 0,
                                     g_srv.logits, all_H, n_tail,
                                     &g_srv.abort_gen, NULL, NULL);
+    g_df2_tap_dst = NULL;
     if (df2_prefill_taps) {
-        g_df2_tap_dst = NULL;
         q4_dflash2_ingest_ctx(&g_srv.df2, m, df2_prefill_taps, prefill_n, df2_base_pos);
         free(df2_prefill_taps);
     }
@@ -705,6 +705,12 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     memset(tcs, 0, sizeof(tcs));
     int n_tcs = 0;
 
+    double p_dense0 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
+    double p_iow0   = m->p_moe_io_wait_s;
+    double p_t2c0   = m->p_moe_t2_comp_s;
+    double p_npu0   = m->p_moe_npu_s;
+    uint64_t df2_d0 = g_srv.df2.total_drafts;
+    uint64_t df2_a0 = g_srv.df2.total_accepted;
     double td0 = now_s();
 
     #define OAI_FLUSH_UTF_TO_FIELD(IS_THINK, IS_TC) do { \
@@ -1248,7 +1254,18 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
     oai_sb_free(&tc_buf_sb);
 
     pthread_mutex_lock(&g_srv.mu);
+    double p_denom = (generated > 1) ? (double)(generated - 1) : (generated > 0 ? (double)generated : 1.0);
+    double p_dense1 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
     g_srv.last_tok_s = tok_s;
+    g_srv.last_dense_ms   = (p_dense1 - p_dense0) * 1000.0 / p_denom;
+    g_srv.last_moe_iow_ms = (m->p_moe_io_wait_s - p_iow0) * 1000.0 / p_denom;
+    g_srv.last_moe_t2c_ms = (m->p_moe_t2_comp_s - p_t2c0) * 1000.0 / p_denom;
+    g_srv.last_moe_npu_ms = (m->p_moe_npu_s - p_npu0) * 1000.0 / p_denom;
+    {
+        uint64_t df2_dd = g_srv.df2.total_drafts - df2_d0;
+        uint64_t df2_da = g_srv.df2.total_accepted - df2_a0;
+        g_srv.last_df2_accept_pct = (df2_dd > 0) ? (100.0 * (double)df2_da / (double)df2_dd) : 0.0;
+    }
     g_srv.last_active_s = now_s();
 #ifdef Q4_HAS_HEXAGON_NPU
     npu_set_power(&m->npu, 0);

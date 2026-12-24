@@ -49,6 +49,7 @@ typedef struct {
     int  mtp_wanted;
     int  df2_wanted;
     int  df2_verify_m;
+    int  df2_tap_mode;
     int  t2_mb;
     int  npu_hc;
     int  npu_gemm_out;
@@ -64,7 +65,9 @@ typedef struct {
     double last_tok_s;
     double last_dense_ms;
     double last_moe_iow_ms;
+    double last_moe_t2c_ms;
     double last_moe_npu_ms;
+    double last_df2_accept_pct;
     double last_active_s;
     _Atomic int abort_gen;
     _Atomic int stop_server;
@@ -470,6 +473,7 @@ static int srv_state_load_file(q4_model_t *m, q4_mtp_t *mtp, const char *path) {
     q4_state_t *st = &m->state;
     q4_state_reset(st, m->layers);
     if (mtp && mtp->enabled) q4_mtp_reset(mtp);
+    if (m == &g_srv.model) q4_dflash2_reset(&g_srv.df2);
 
     st->pos = hdr.pos;
     st->rope_delta = hdr.rope_delta;
@@ -541,6 +545,7 @@ static int srv_state_load_file(q4_model_t *m, q4_mtp_t *mtp, const char *path) {
     if (err != 0) {
         q4_state_reset(st, m->layers);
         if (mtp && mtp->enabled) q4_mtp_reset(mtp);
+        if (m == &g_srv.model) q4_dflash2_reset(&g_srv.df2);
         return -3;
     }
     st->kvlog_epoch      = hdr.kvlog_epoch;
@@ -645,7 +650,8 @@ static int srv_ensure_loaded_locked(void) {
             int max_vm = (g_srv.df2_verify_m >= 5) ? g_srv.df2_verify_m : 5;
             df2_rc = q4_dflash2_load(&g_srv.df2, &g_srv.model, g_srv.dir, max_vm);
             if (df2_rc == 0) {
-                g_srv.df2.tap_mode = 3;
+                g_srv.df2.tap_mode = g_srv.df2_tap_mode;
+                g_df2_tap_mode     = g_srv.df2_tap_mode;
                 g_srv.df2.verify_m = g_srv.df2_verify_m;
             }
         }
@@ -751,7 +757,7 @@ static int32_t srv_sample_token_m(const q4_model_t *m, int b, const float *logit
     float   vals[TOPK];
     int     cnt = 0;
 
-    if (m->has_top48 > b && b >= 0 && b < 4) {
+    if (m->has_top48 > b && b >= 0 && b < 6) {
         for (int i = 0; i < TOPK; i++) {
             ids[i]  = m->last_top48[b][i].id;
             vals[i] = m->last_top48[b][i].val;
@@ -882,7 +888,7 @@ static void srv_build_dist_top48(const q4_top_ent_t *top48, float temp,
 
 static void srv_build_dist_from_model(const q4_model_t *m, int b, const float *logits,
                                       float temp, const int32_t *recent, int n_recent, srv_dist_t *d) {
-    if (m->has_top48 > b && b >= 0 && b < 4) {
+    if (m->has_top48 > b && b >= 0 && b < 6) {
         srv_build_dist_top48(m->last_top48[b], temp, recent, n_recent, d);
         return;
     }
@@ -1500,6 +1506,7 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     if (reset) {
         q4_state_reset(&m->state, m->layers);
         q4_mtp_reset(&g_srv.mtp);
+        q4_dflash2_reset(&g_srv.df2);
         g_srv.has_autosave = 0;
         g_srv.active_state_id[0] = 0;
         srv_unlink_autosave();
@@ -1523,6 +1530,7 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
             if (m->state.pos > 0) {
                 q4_state_reset(&m->state, m->layers);
                 q4_mtp_reset(&g_srv.mtp);
+                q4_dflash2_reset(&g_srv.df2);
             }
             g_srv.active_state_id[0] = 0;
         }
@@ -1565,8 +1573,11 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
         }
     }
 
-    /* Apply cached or newly-prefilled system prompt at pos == 0 (keeps need_turn_sep == 0!) */
-    if (want_sys && !atomic_load(&g_srv.abort_gen)) {
+    /* Apply cached or newly-prefilled system prompt at pos == 0 (keeps need_turn_sep == 0!).
+     * For DFlash2 with empty custom sys_prompt, prepend the effort header directly into ids[] so
+     * DFlash2 ingests the FULL prompt taps with exact RoPE alignment matching CLI --chat. */
+    int df2_inline_effort = (g_srv.df2_wanted && g_srv.df2.enabled && want_sys && (!sys_prompt || sys_prompt[0] == 0));
+    if (want_sys && !df2_inline_effort && !atomic_load(&g_srv.abort_gen)) {
         srv_apply_system_prompt(m, sys_prompt, think);
     }
     free(sys_prompt);
@@ -1678,6 +1689,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
         }
     }
 
+    if (df2_inline_effort) {
+        n_ids += q4_chat_effort(&m->tok, ids + n_ids, ids_cap - n_ids, think);
+    }
     if (need_turn_sep && n_ids < ids_cap - 64) {
         ids[n_ids++] = Q4_TOK_IM_END;
         n_ids += q4_tok_encode(&m->tok, "\n", ids + n_ids, ids_cap - n_ids - 32);
@@ -1717,6 +1731,7 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     if (m->state.pos + n_ids + 64 >= m->state.max_seq) {
         q4_state_reset(&m->state, m->layers);
         q4_mtp_reset(&g_srv.mtp);
+        q4_dflash2_reset(&g_srv.df2);
     }
     /* F2a: Proactive 64 MiB step Tier-2 Host-RAM shrink whenever MemAvail drops below LMK floor (zero fastrpc_munmap!) */
     long t2_floor = g_srv.standalone_npu ? 950 : 750;
@@ -1736,8 +1751,8 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     snprintf(pev, sizeof(pev), "data: {\"status\":\"prefill\",\"done\":0,\"total\":%d}\n\n", n_ids);
     send_all(cfd, pev, strlen(pev));
     float *df2_prefill_taps = NULL;
-    int df2_base_pos = g_srv.df2.kv_pos;
-    if (use_df2 && n_ids <= Q4_MAX_BATCH) {
+    int df2_base_pos = m->state.pos;
+    if (use_df2 && n_ids <= 512) {
         df2_prefill_taps = (float *)calloc((size_t)n_ids * Q4_DFLASH2_N_TAPS * Q4_DFLASH2_HIDDEN, sizeof(float));
         if (df2_prefill_taps) { g_df2_tap_dst = df2_prefill_taps; g_df2_tap_base = 0; }
     } else if (use_df2) {
@@ -1753,8 +1768,8 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
                                     &g_srv.abort_gen,
                                     (n_ids > Q4_MAX_BATCH) ? srv_prefill_progress_cb : NULL,
                                     (void *)(intptr_t)cfd);
+    g_df2_tap_dst = NULL;
     if (df2_prefill_taps) {
-        g_df2_tap_dst = NULL;
         q4_dflash2_ingest_ctx(&g_srv.df2, m, df2_prefill_taps, n_ids, df2_base_pos);
         free(df2_prefill_taps);
     }
@@ -1770,7 +1785,10 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     int generated = 0;
     double p_dense0 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
     double p_iow0   = m->p_moe_io_wait_s;
+    double p_t2c0   = m->p_moe_t2_comp_s;
     double p_npu0   = m->p_moe_npu_s;
+    uint64_t df2_d0 = g_srv.df2.total_drafts;
+    uint64_t df2_a0 = g_srv.df2.total_accepted;
     double td0 = now_s();
 
     if (!atomic_load(&g_srv.abort_gen)) {
@@ -2207,7 +2225,11 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     double p_dense1 = m->p_hc_s + m->p_la_proj_s + m->p_la_state_s + m->p_fa_proj_s + m->p_fa_attn_s;
     double last_dense_ms   = (p_dense1 - p_dense0) * 1000.0 / p_denom;
     double last_moe_iow_ms = (m->p_moe_io_wait_s - p_iow0) * 1000.0 / p_denom;
+    double last_moe_t2c_ms = (m->p_moe_t2_comp_s - p_t2c0) * 1000.0 / p_denom;
     double last_moe_npu_ms = (m->p_moe_npu_s - p_npu0) * 1000.0 / p_denom;
+    uint64_t df2_dd = g_srv.df2.total_drafts - df2_d0;
+    uint64_t df2_da = g_srv.df2.total_accepted - df2_a0;
+    double last_df2_acc = (df2_dd > 0) ? (100.0 * (double)df2_da / (double)df2_dd) : 0.0;
 
     pthread_mutex_lock(&g_srv.mu);
     int discard_deleted = g_srv.discard_running_state;
@@ -2217,6 +2239,7 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
         /* Session was deleted while generating: wipe RAM KV/MTP and any disk state rather than resurrecting it */
         q4_state_reset(&m->state, m->layers);
         q4_mtp_reset(&g_srv.mtp);
+        q4_dflash2_reset(&g_srv.df2);
         if (session_id[0]) {
             char sp[512], kvp[540], prev_sp[540];
             if (srv_make_state_path(session_id, sp, sizeof(sp)) == 0) {
@@ -2244,6 +2267,7 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
         /* /v1/state/delete arrived during the unlocked checkpoint write window: scrub RAM + newly written files */
         q4_state_reset(&m->state, m->layers);
         q4_mtp_reset(&g_srv.mtp);
+        q4_dflash2_reset(&g_srv.df2);
         if (session_id[0]) {
             char sp[512], kvp[540], prev_sp[540];
             if (srv_make_state_path(session_id, sp, sizeof(sp)) == 0) {
@@ -2266,7 +2290,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     g_srv.last_tok_s = tok_s;
     g_srv.last_dense_ms = last_dense_ms;
     g_srv.last_moe_iow_ms = last_moe_iow_ms;
+    g_srv.last_moe_t2c_ms = last_moe_t2c_ms;
     g_srv.last_moe_npu_ms = last_moe_npu_ms;
+    g_srv.last_df2_accept_pct = last_df2_acc;
     g_srv.last_active_s = now_s();
 #ifdef Q4_HAS_HEXAGON_NPU
     npu_set_power(&m->npu, 0);
@@ -2426,6 +2452,7 @@ static void handle_title_req(int cfd, const char *body) {
     if (g_srv.discard_saved_state) {
         q4_state_reset(&m->state, m->layers);
         q4_mtp_reset(&g_srv.mtp);
+        q4_dflash2_reset(&g_srv.df2);
         g_srv.active_state_id[0] = 0;
         g_srv.has_autosave = 0;
         g_srv.discard_saved_state = 0;
@@ -2552,7 +2579,9 @@ static void *client_thread(void *arg) {
         double lts = g_srv.last_tok_s;
         double l_dense_ms = g_srv.last_dense_ms;
         double l_iow_ms   = g_srv.last_moe_iow_ms;
+        double l_t2c_ms   = g_srv.last_moe_t2c_ms;
         double l_npu_ms   = g_srv.last_moe_npu_ms;
+        double l_df2_acc  = g_srv.last_df2_accept_pct;
         int t1_slots = loaded ? g_srv.model.experts.n_tier1 : 0;
         int t2_slots = loaded ? (g_srv.model.experts.n_slots - g_srv.model.experts.n_tier1) : 0;
         if (t2_slots < 0) t2_slots = 0;
@@ -2595,7 +2624,7 @@ static void *client_thread(void *arg) {
             "\"embed_bf16\":%s,\"engram_bf16\":%s,"
             "\"loop_available\":%s,\"loop_mode\":\"%s\","
             "\"model_dir\":\"%s\",\"model_fp\":\"%08x\","
-            "\"state_id\":\"%s\",\"tok_s\":%.2f,\"dense_ms\":%.2f,\"moe_iow_ms\":%.2f,\"moe_npu_ms\":%.2f,"
+            "\"state_id\":\"%s\",\"tok_s\":%.2f,\"dense_ms\":%.2f,\"moe_iow_ms\":%.2f,\"moe_t2c_ms\":%.2f,\"moe_npu_ms\":%.2f,\"last_df2_accept_pct\":%.1f,"
             "\"pin_perf_cores\":%s,\"io_threads\":%d,"
             "\"pos\":%d,\"max_seq\":%d,\"cache_hit\":%.1f,\"mem_avail_mb\":%ld,"
             "\"t1_slots\":%d,\"t2_slots\":%d,\"ram_slots\":%d,\"dflash2_ready\":%s,\"dflash2_verify_m\":%d,\"dflash2_accept_pct\":%.1f,\"exl3_active\":%s,\"kvswap_pages\":%d,\"spec_hit_rate\":%.1f,\"cecar\":%s,\"ace\":%s,\"k_eff\":%.2f,\"unique_misses_round\":%llu,\"dense_file\":\"%s\",\"adp\":\"%s\"}",
@@ -2606,7 +2635,7 @@ static void *client_thread(void *arg) {
             emb_bf16 ? "true" : "false", eng_bf16 ? "true" : "false",
             loop_available ? "true" : "false", q4_loop_mode_str(loop_mode),
             dir_esc, cur_fp,
-            st_id, lts, l_dense_ms, l_iow_ms, l_npu_ms,
+            st_id, lts, l_dense_ms, l_iow_ms, l_t2c_ms, l_npu_ms, l_df2_acc,
             (g_pin_perf_cores == 1) ? "true" : "false", g_io_threads,
             pos, g_srv.max_seq, hit_pct, get_mem_avail_mb(),
             t1_slots, t2_slots, ram_slots, df2_ready ? "true" : "false", df2_vm, df2_acc,
@@ -2706,6 +2735,7 @@ static void *client_thread(void *arg) {
                 if (g_srv.loaded && !g_srv.busy) {
                     q4_state_reset(&g_srv.model.state, g_srv.model.layers);
                     q4_mtp_reset(&g_srv.mtp);
+                    q4_dflash2_reset(&g_srv.df2);
                     g_srv.oai_n_ids = 0;
                 } else if (g_srv.loaded && g_srv.busy && g_srv.busy_kind == 2) {
                     g_srv.discard_saved_state = 1;
@@ -2747,6 +2777,7 @@ static void *client_thread(void *arg) {
                     if (g_srv.loaded) {
                         q4_state_reset(&g_srv.model.state, g_srv.model.layers);
                         q4_mtp_reset(&g_srv.mtp);
+                        q4_dflash2_reset(&g_srv.df2);
                     }
                     if (strcmp(g_srv.active_state_id, id) == 0) g_srv.active_state_id[0] = 0;
                     g_srv.oai_n_ids = 0;
@@ -2992,6 +3023,7 @@ static int run_http_server_cfg(int port, const char *dir, const char *dense_name
     g_srv.t2_mb = t2_mb;
     g_srv.df2_wanted = df2_wanted;
     g_srv.df2_verify_m = (verify_m >= 2 && verify_m <= Q4_DFLASH2_MAX_M) ? verify_m : 3;
+    g_srv.df2_tap_mode = g_cli_df2_tap_mode;
     g_srv.npu_hc = npu_hc;
     g_srv.npu_gemm_out = npu_gemm_out;
     srv_pick_available_dense_locked();

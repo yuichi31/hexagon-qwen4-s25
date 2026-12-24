@@ -284,7 +284,7 @@ typedef struct {
 #if defined(__ARM_FEATURE_MATMUL_INT8)
 typedef struct {
     const xq_cpu_t *xqs;
-    int n_pairs, K, gs;
+    int B, n_pairs, K, gs;
     int8_t *xp_buf;
     float  *sc_buf, *sx_buf;
 } pack_xq_ctx_t;
@@ -295,7 +295,7 @@ static void pack_xq_pairs_worker(int tid, int nt, void *vctx) {
     const int K = c->K, gs = c->gs, ng = K / gs;
     for (int p = p0; p < p1; p++) {
         const xq_cpu_t *q0 = &c->xqs[2 * p + 0];
-        const xq_cpu_t *q1 = &c->xqs[2 * p + 1];
+        const xq_cpu_t *q1 = (2 * p + 1 < c->B) ? &c->xqs[2 * p + 1] : q0;
         int8_t *dst = c->xp_buf + (size_t)p * (size_t)K * 2;
         float  *ds  = c->sc_buf + (size_t)p * (size_t)ng * 2;
         float  *dx  = c->sx_buf + (size_t)p * (size_t)ng * 2;
@@ -318,8 +318,8 @@ static void pack_xq_pairs_par(cpu_pool_t *pool, const xq_cpu_t *xqs, int B, int 
                               int8_t *xp_buf, float *sc_buf, float *sx_buf, xpack_t *pk_out) {
     pk_out->B = B; pk_out->K = K; pk_out->gs = gs;
     pk_out->xp = xp_buf; pk_out->sc_p = sc_buf; pk_out->sx_p = sx_buf;
-    int n_pairs = B / 2;
-    pack_xq_ctx_t ctx = { xqs, n_pairs, K, gs, xp_buf, sc_buf, sx_buf };
+    int n_pairs = (B + 1) / 2;
+    pack_xq_ctx_t ctx = { xqs, B, n_pairs, K, gs, xp_buf, sc_buf, sx_buf };
     if (pool && n_pairs >= 8 && (size_t)n_pairs * (size_t)K >= 32768) {
         cpu_pool_run(pool, pack_xq_pairs_worker, &ctx);
     } else {
@@ -367,6 +367,16 @@ static void pack_xq_pairs(const xq_cpu_t *xqs, int B, int K, int gs,
     (y_all)[(size_t)(bA) * (size_t)(M) + (r) + 1] = o4_[2]; \
     (y_all)[(size_t)(bB) * (size_t)(M) + (r) + 1] = o4_[3]; \
 } while (0)
+
+#define Q4_I8MM_STORE_SAFE(fa, bA, bB, B_lim, r, M, y_all) do { \
+    float o4_[4]; vst1q_f32(o4_, (fa)); \
+    (y_all)[(size_t)(bA) * (size_t)(M) + (r) + 0] = o4_[0]; \
+    (y_all)[(size_t)(bA) * (size_t)(M) + (r) + 1] = o4_[2]; \
+    if ((bB) < (B_lim)) { \
+        (y_all)[(size_t)(bB) * (size_t)(M) + (r) + 0] = o4_[1]; \
+        (y_all)[(size_t)(bB) * (size_t)(M) + (r) + 1] = o4_[3]; \
+    } \
+} while (0)
 #endif
 
 static void gemm_q4_g64_slice(int tid, int nt, void *vctx) {
@@ -386,8 +396,8 @@ static void gemm_q4_g64_slice(int tid, int nt, void *vctx) {
 #if defined(__ARM_FEATURE_MATMUL_INT8)
     const uint8x16_t mask0f = vdupq_n_u8(0x0f);
     if (B >= 2 && pk && pk->xp && pk->gs == 64 && pk->K == K) {
-        /* Peak 80 GMAC/s Pre-Packed 2-row x 8/4/2-tok i8mm kernel (single 16B vld1q_s8 loads!) */
-        const int n_pairs = B / 2;
+        /* Peak 80 GMAC/s Pre-Packed 2-row x 8/6/4/2-tok i8mm kernel (1x weight read for all B=2..6, odd B padded!) */
+        const int n_pairs = (B + 1) / 2;
         for (; r + 1 < r1; r += 2) {
             const uint8_t  *wr0 = w4 + (size_t)(r + 0) * (size_t)(K / 2);
             const uint8_t  *wr1 = w4 + (size_t)(r + 1) * (size_t)(K / 2);
@@ -448,9 +458,58 @@ static void gemm_q4_g64_slice(int tid, int nt, void *vctx) {
                 Q4_I8MM_STORE(fa0, b + 0, b + 1, r, M, c->y_all);
                 Q4_I8MM_STORE(fa1, b + 2, b + 3, r, M, c->y_all);
                 Q4_I8MM_STORE(fa2, b + 4, b + 5, r, M, c->y_all);
-                Q4_I8MM_STORE(fa3, b + 6, b + 7, r, M, c->y_all);
+                Q4_I8MM_STORE_SAFE(fa3, b + 6, b + 7, B, r, M, c->y_all);
             }
-            for (; p + 1 < n_pairs; p += 2) {
+            if (p + 2 < n_pairs) {
+                /* Single weight-read pass for B=5..6 (3 pairs!) */
+                const int8_t *xp0 = pk->xp + (size_t)(p + 0) * (size_t)K * 2;
+                const int8_t *xp1 = pk->xp + (size_t)(p + 1) * (size_t)K * 2;
+                const int8_t *xp2 = pk->xp + (size_t)(p + 2) * (size_t)K * 2;
+                const float *s0 = pk->sc_p + (size_t)(p + 0) * ng * 2, *s1 = pk->sc_p + (size_t)(p + 1) * ng * 2;
+                const float *s2 = pk->sc_p + (size_t)(p + 2) * ng * 2;
+                const float *x0 = pk->sx_p + (size_t)(p + 0) * ng * 2, *x1 = pk->sx_p + (size_t)(p + 1) * ng * 2;
+                const float *x2 = pk->sx_p + (size_t)(p + 2) * ng * 2;
+                float32x4_t fa0 = vdupq_n_f32(0.0f), fa1 = vdupq_n_f32(0.0f), fa2 = vdupq_n_f32(0.0f);
+                for (int g = 0; g < ng; g++) {
+                    const uint8_t *wg0 = wr0 + g * 32, *wg1 = wr1 + g * 32;
+                    const int go = g * 128;
+                    int32x4_t d0 = vdupq_n_s32(0), d1 = vdupq_n_s32(0), d2 = vdupq_n_s32(0);
+
+                    uint8x16_t a0v = vld1q_u8(wg0), b0v = vld1q_u8(wg1);
+                    uint8x16x2_t za = vzipq_u8(vandq_u8(a0v, mask0f), vshrq_n_u8(a0v, 4));
+                    uint8x16x2_t zb = vzipq_u8(vandq_u8(b0v, mask0f), vshrq_n_u8(b0v, 4));
+                    uint8x16_t w0 = vcombine_u8(vget_low_u8(za.val[0]),  vget_low_u8(zb.val[0]));
+                    uint8x16_t w1 = vcombine_u8(vget_high_u8(za.val[0]), vget_high_u8(zb.val[0]));
+                    uint8x16_t w2 = vcombine_u8(vget_low_u8(za.val[1]),  vget_low_u8(zb.val[1]));
+                    uint8x16_t w3 = vcombine_u8(vget_high_u8(za.val[1]), vget_high_u8(zb.val[1]));
+                    Q4_I8MM_STEP4_PK(d0, w0, w1, w2, w3, xp0, go);
+                    Q4_I8MM_STEP4_PK(d1, w0, w1, w2, w3, xp1, go);
+                    Q4_I8MM_STEP4_PK(d2, w0, w1, w2, w3, xp2, go);
+
+                    a0v = vld1q_u8(wg0 + 16); b0v = vld1q_u8(wg1 + 16);
+                    za = vzipq_u8(vandq_u8(a0v, mask0f), vshrq_n_u8(a0v, 4));
+                    zb = vzipq_u8(vandq_u8(b0v, mask0f), vshrq_n_u8(b0v, 4));
+                    w0 = vcombine_u8(vget_low_u8(za.val[0]),  vget_low_u8(zb.val[0]));
+                    w1 = vcombine_u8(vget_high_u8(za.val[0]), vget_high_u8(zb.val[0]));
+                    w2 = vcombine_u8(vget_low_u8(za.val[1]),  vget_low_u8(zb.val[1]));
+                    w3 = vcombine_u8(vget_high_u8(za.val[1]), vget_high_u8(zb.val[1]));
+                    Q4_I8MM_STEP4_PK(d0, w0, w1, w2, w3, xp0, go + 64);
+                    Q4_I8MM_STEP4_PK(d1, w0, w1, w2, w3, xp1, go + 64);
+                    Q4_I8MM_STEP4_PK(d2, w0, w1, w2, w3, xp2, go + 64);
+
+                    float32x4_t vsr = vcombine_f32(vdup_n_f32(bf16_to_f32(sr0[g])), vdup_n_f32(bf16_to_f32(sr1[g])));
+                    float32x4_t vbr = vcombine_f32(vdup_n_f32(bf16_to_f32(br0[g])), vdup_n_f32(bf16_to_f32(br1[g])));
+                    Q4_I8MM_ACC_PK(fa0, d0, vsr, vbr, s0, x0, g);
+                    Q4_I8MM_ACC_PK(fa1, d1, vsr, vbr, s1, x1, g);
+                    Q4_I8MM_ACC_PK(fa2, d2, vsr, vbr, s2, x2, g);
+                }
+                int b = p * 2;
+                Q4_I8MM_STORE(fa0, b + 0, b + 1, r, M, c->y_all);
+                Q4_I8MM_STORE(fa1, b + 2, b + 3, r, M, c->y_all);
+                Q4_I8MM_STORE_SAFE(fa2, b + 4, b + 5, B, r, M, c->y_all);
+                p += 3;
+            } else if (p + 1 < n_pairs) {
+                /* Single weight-read pass for B=3..4 (2 pairs!) */
                 const int8_t *xp0 = pk->xp + (size_t)(p + 0) * (size_t)K * 2;
                 const int8_t *xp1 = pk->xp + (size_t)(p + 1) * (size_t)K * 2;
                 const float *s0 = pk->sc_p + (size_t)(p + 0) * ng * 2, *s1 = pk->sc_p + (size_t)(p + 1) * ng * 2;
@@ -488,9 +547,9 @@ static void gemm_q4_g64_slice(int tid, int nt, void *vctx) {
                 }
                 int b = p * 2;
                 Q4_I8MM_STORE(fa0, b + 0, b + 1, r, M, c->y_all);
-                Q4_I8MM_STORE(fa1, b + 2, b + 3, r, M, c->y_all);
-            }
-            if (p < n_pairs) {
+                Q4_I8MM_STORE_SAFE(fa1, b + 2, b + 3, B, r, M, c->y_all);
+                p += 2;
+            } else if (p < n_pairs) {
                 const int8_t *xp0 = pk->xp + (size_t)p * (size_t)K * 2;
                 const float *s0 = pk->sc_p + (size_t)p * ng * 2, *x0 = pk->sx_p + (size_t)p * ng * 2;
                 float32x4_t fa0 = vdupq_n_f32(0.0f);
@@ -522,32 +581,7 @@ static void gemm_q4_g64_slice(int tid, int nt, void *vctx) {
                     Q4_I8MM_ACC_PK(fa0, d0, vsr, vbr, s0, x0, g);
                 }
                 int b = p * 2;
-                Q4_I8MM_STORE(fa0, b + 0, b + 1, r, M, c->y_all);
-            }
-            if (B & 1) {
-                const int b = B - 1;
-                const xq_cpu_t *qb = &xqs[b];
-                float acc0 = 0.0f, acc1 = 0.0f;
-                for (int g = 0; g < ng; g++) {
-                    const uint8_t *wg0 = wr0 + g * 32, *wg1 = wr1 + g * 32;
-                    const int8_t *qg = qb->q + g * 64;
-                    int8x16_t x0 = vld1q_s8(qg), x1 = vld1q_s8(qg + 16), x2 = vld1q_s8(qg + 32), x3 = vld1q_s8(qg + 48);
-                    uint8x16_t r0v = vld1q_u8(wg0), r1v = vld1q_u8(wg0 + 16);
-                    uint8x16x2_t z0 = vzipq_u8(vandq_u8(r0v, mask0f), vshrq_n_u8(r0v, 4));
-                    uint8x16x2_t z1 = vzipq_u8(vandq_u8(r1v, mask0f), vshrq_n_u8(r1v, 4));
-                    int32x4_t vd0 = vusdotq_s32(vusdotq_s32(vdupq_n_s32(0), z0.val[0], x0), z1.val[0], x2);
-                    int32x4_t vd1 = vusdotq_s32(vusdotq_s32(vdupq_n_s32(0), z0.val[1], x1), z1.val[1], x3);
-                    acc0 += (bf16_to_f32(sr0[g]) * qb->sc[g]) * (float)vaddvq_s32(vaddq_s32(vd0, vd1)) + bf16_to_f32(br0[g]) * qb->sx[g];
-
-                    r0v = vld1q_u8(wg1); r1v = vld1q_u8(wg1 + 16);
-                    z0 = vzipq_u8(vandq_u8(r0v, mask0f), vshrq_n_u8(r0v, 4));
-                    z1 = vzipq_u8(vandq_u8(r1v, mask0f), vshrq_n_u8(r1v, 4));
-                    vd0 = vusdotq_s32(vusdotq_s32(vdupq_n_s32(0), z0.val[0], x0), z1.val[0], x2);
-                    vd1 = vusdotq_s32(vusdotq_s32(vdupq_n_s32(0), z0.val[1], x1), z1.val[1], x3);
-                    acc1 += (bf16_to_f32(sr1[g]) * qb->sc[g]) * (float)vaddvq_s32(vaddq_s32(vd0, vd1)) + bf16_to_f32(br1[g]) * qb->sx[g];
-                }
-                c->y_all[(size_t)b * (size_t)M + r + 0] = acc0;
-                c->y_all[(size_t)b * (size_t)M + r + 1] = acc1;
+                Q4_I8MM_STORE_SAFE(fa0, b + 0, b + 1, B, r, M, c->y_all);
             }
         }
     } else if (B >= 2) {
@@ -1013,8 +1047,8 @@ static void qmat_gemm_cpu_rows_preq(cpu_pool_t *pool, const qmat_t *m, const flo
                                     int B, float *y_all, int row_start, int row_end) {
     if (row_end <= row_start) return;
     if (B > 0 && xqs && xqs[0].gs != m->group_size) {
-        xq_cpu_t xqs_loc[4];
-        xq_cpu_t *xq_use = (B <= 4) ? xqs_loc : (xq_cpu_t *)malloc((size_t)B * sizeof(xq_cpu_t));
+        xq_cpu_t xqs_loc[6];
+        xq_cpu_t *xq_use = (B <= 6) ? xqs_loc : (xq_cpu_t *)malloc((size_t)B * sizeof(xq_cpu_t));
         quantize_x_batch_par(pool, x_all, B, m->in_dim, m->group_size, xq_use);
         qmat_gemm_cpu_rows_preq(pool, m, x_all, xq_use, B, y_all, row_start, row_end);
         if (xq_use != xqs_loc) free(xq_use);
@@ -1023,14 +1057,14 @@ static void qmat_gemm_cpu_rows_preq(cpu_pool_t *pool, const qmat_t *m, const flo
     xpack_t pk;
     memset(&pk, 0, sizeof(pk));
 #if defined(__ARM_FEATURE_MATMUL_INT8)
-    int8_t  xp_s[2 * 4096 * 2];
-    float   sc_s[2 * 64 * 2], sx_s[2 * 64 * 2];
+    int8_t  xp_s[3 * 4096 * 2];
+    float   sc_s[3 * 64 * 2], sx_s[3 * 64 * 2];
     int8_t *xp_buf = NULL;
     float  *sc_buf = NULL, *sx_buf = NULL;
     if (B >= 2 && m->bits == 4 && m->group_size == 64 && (row_end - row_start) >= 32) {
-        int n_pairs = B / 2;
+        int n_pairs = (B + 1) / 2;
         int ng = m->in_dim / 64;
-        if (B <= 4 && m->in_dim <= 4096) {
+        if (B <= 6 && m->in_dim <= 4096) {
             pack_xq_pairs(xqs, B, m->in_dim, 64, xp_s, sc_s, sx_s, &pk);
         } else {
             xp_buf = (int8_t *)malloc((size_t)n_pairs * (size_t)m->in_dim * 2);
@@ -7418,6 +7452,17 @@ static void q4_prefill_chunked_vis_multi_ex_impl(q4_model_t *m, const int32_t *i
                 hc_collapse_batch(m, &m->layers[l].attn_hc, H_all + (size_t)b0 * Q4_CD, B,
                                   Hn_mb, x_all + (size_t)b0 * Q4_D, inj_attn_mb);
                 double t1 = now_s(); t_hc += t1 - t0;
+                if (__builtin_expect(g_df2_tap_dst != NULL && g_df2_tap_mode == 3, 0)) {
+                    int ti = -1;
+                    if (l == 20) ti = 0; else if (l == 24) ti = 1; else if (l == 28) ti = 2;
+                    else if (l == 32) ti = 3; else if (l == 36) ti = 4;
+                    if (ti >= 0) {
+                        for (int b = 0; b < B; b++) {
+                            float *dst = g_df2_tap_dst + (size_t)((g_df2_tap_base + off + b0 + b) * 5 + ti) * Q4_D;
+                            memcpy(dst, x_all + (size_t)(b0 + b) * Q4_D, (size_t)Q4_D * sizeof(float));
+                        }
+                    }
+                }
                 if (!m->layers[l].is_full_attn) {
                     run_linear_attn_batch(m, l, x_all + (size_t)b0 * Q4_D, B, y_all + (size_t)b0 * Q4_D, NULL);
                     t_la += now_s() - t1;
@@ -7440,6 +7485,24 @@ static void q4_prefill_chunked_vis_multi_ex_impl(q4_model_t *m, const int32_t *i
                 hc_collapse_batch_prenorm(m, &m->layers[l].mlp_hc, Hn_mb, B,
                                           x_all + (size_t)b0 * Q4_D, inj_all + (size_t)b0 * Q4_C);
                 t_hc += now_s() - th0;
+                if (__builtin_expect(g_df2_tap_dst != NULL && (g_df2_tap_mode == 0 || g_df2_tap_mode == 1), 0)) {
+                    int ti = -1;
+                    if (l == 19) ti = 0; else if (l == 23) ti = 1; else if (l == 27) ti = 2;
+                    else if (l == 31) ti = 3; else if (l == 35) ti = 4;
+                    if (ti >= 0) {
+                        for (int b = 0; b < B; b++) {
+                            float *dst = g_df2_tap_dst + (size_t)((g_df2_tap_base + off + b0 + b) * 5 + ti) * Q4_D;
+                            if (g_df2_tap_mode == 0) {
+                                memcpy(dst, x_all + (size_t)(b0 + b) * Q4_D, (size_t)Q4_D * sizeof(float));
+                            } else {
+                                const float *Hb = H_all + (size_t)(b0 + b) * Q4_CD;
+                                for (int d = 0; d < Q4_D; d++) {
+                                    dst[d] = 0.25f * (Hb[d] + Hb[Q4_D + d] + Hb[2 * Q4_D + d] + Hb[3 * Q4_D + d]);
+                                }
+                            }
+                        }
+                    }
+                }
             }
             double tm0 = now_s();
 
@@ -7450,6 +7513,20 @@ static void q4_prefill_chunked_vis_multi_ex_impl(q4_model_t *m, const int32_t *i
             inject_res_ctx_t ic2 = { H_all, y_all, inj_all, M };
             cpu_pool_run(&m->pool, inject_res_worker, &ic2);
             t_res += now_s() - tr1;
+            if (__builtin_expect(g_df2_tap_dst != NULL && g_df2_tap_mode == 2, 0)) {
+                int ti = -1;
+                if (l == 19) ti = 0; else if (l == 23) ti = 1; else if (l == 27) ti = 2;
+                else if (l == 31) ti = 3; else if (l == 35) ti = 4;
+                if (ti >= 0) {
+                    for (int b = 0; b < M; b++) {
+                        float *dst = g_df2_tap_dst + (size_t)((g_df2_tap_base + off + b) * 5 + ti) * Q4_D;
+                        const float *Hb = H_all + (size_t)b * Q4_CD;
+                        for (int d = 0; d < Q4_D; d++) {
+                            dst[d] = 0.25f * (Hb[d] + Hb[Q4_D + d] + Hb[2 * Q4_D + d] + Hb[3 * Q4_D + d]);
+                        }
+                    }
+                }
+            }
 
             if (progress_cb && ((l & 3) == 3 || l == Q4_LAYERS - 1)) {
                 progress_cb(off + (M * (l + 1)) / Q4_LAYERS, n_ids, progress_ud);

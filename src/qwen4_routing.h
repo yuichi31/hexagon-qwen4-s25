@@ -40,6 +40,7 @@ typedef struct {
     int   ace_enable;         /* 0 = off (default), 1 = on */
     float ace_thresh;         /* dual-threshold tail skip threshold (default 0.06f) */
     int   ace_min_k;          /* minimum surviving experts per token (default 5) */
+    float ace_rel_thresh;     /* relative importance prune threshold vs imp_mean (0 = off) */
 
     int   eq4_enable;         /* -1 = auto ON when k_eff < 8, 1 = forced ON, 0 = OFF */
 
@@ -58,6 +59,7 @@ static inline void q4_routing_cfg_init(q4_routing_cfg_t *c) {
     c->cecar_alpha       = 0.15f;
     c->ace_thresh        = 0.06f;
     c->ace_min_k         = 5;
+    c->ace_rel_thresh    = 0.0f;
     c->eq4_enable        = -1;
     c->evict_prob_thresh = 0.45f;
     c->evict_miss_thresh = 60;
@@ -234,15 +236,40 @@ static inline void q4_route_select_token(
         }
         if (n_keep < sel_k) {
             int new_idx[Q4_TOP_K], new_tau[Q4_TOP_K];
+            float new_imp[Q4_TOP_K];
             for (int r = 0; r < n_keep; r++) {
                 new_idx[r] = out_idx[keep[r]];
                 new_tau[r] = out_is_nat_tau[keep[r]];
+                new_imp[r] = imp[keep[r]];
             }
             for (int r = 0; r < n_keep; r++) {
                 out_idx[r] = new_idx[r];
                 out_is_nat_tau[r] = new_tau[r];
+                imp[r] = new_imp[r];
             }
             sel_k = n_keep;
+        }
+        /* Relative-importance tail pruning (sweeps k_eff smoothly to 5.0-5.5 with Eq. 4) */
+        if (cfg->ace_rel_thresh > 0.0f && sel_k > min_k) {
+            float cut = cfg->ace_rel_thresh * imp_mean;
+            while (sel_k > min_k) {
+                int worst = -1;
+                float worst_eff = 1e30f;
+                for (int r = 0; r < sel_k; r++) {
+                    if (out_is_nat_tau[r]) continue;
+                    if (imp[r] >= cut) continue;
+                    int cold = (!is_resident || !is_resident[out_idx[r]]);
+                    float eff = cold ? (imp[r] * 0.85f) : imp[r];
+                    if (eff < worst_eff) { worst_eff = eff; worst = r; }
+                }
+                if (worst < 0) break;
+                for (int r = worst; r + 1 < sel_k; r++) {
+                    out_idx[r]        = out_idx[r + 1];
+                    out_is_nat_tau[r] = out_is_nat_tau[r + 1];
+                    imp[r]            = imp[r + 1];
+                }
+                sel_k--;
+            }
         }
     }
 
@@ -344,11 +371,11 @@ static inline int q4_evict_choose_m(
     const q4_routing_cfg_t *cfg
 ) {
     int cur_m = 3;
-    if (ema_accept >= 0.85f && max_m >= 5) cur_m = 5;
-    else if (ema_accept >= 0.78f && max_m >= 4) cur_m = 4;
+    if (ema_accept >= 0.78f && max_m >= 5) cur_m = 5;
+    else if (ema_accept >= 0.68f && max_m >= 4) cur_m = 4;
     if (cur_m > max_m) cur_m = max_m;
 
-    if (cfg && cfg->evict_enable) {
+    if (cfg && cfg->evict_enable && ema_accept < 0.65f) {
         if (last_min_top1_prob > 0.0f && last_min_top1_prob < cfg->evict_prob_thresh) {
             cur_m = (last_min_top1_prob < cfg->evict_prob_thresh * 0.55f) ? 2 : 3;
             if (cur_m > max_m) cur_m = max_m;

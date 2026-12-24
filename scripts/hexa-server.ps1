@@ -6,6 +6,13 @@ param(
     [string]$ExpertsT2 = '',
     [string]$DenseOverlay = '',
     [int]$ThinkingBudget = 0,
+    [int]$Threads = 0,
+    [int]$T2Mb = 0,
+    [int]$VerifyM = 0,
+    [int]$NpuPairs = -1,
+    [double]$AceRel = -1.0,
+    [int]$AceMinK = 0,
+    [int]$TapMode = -1,
     [switch]$Usable,
     [switch]$M4
 )
@@ -21,15 +28,22 @@ switch ($Action) {
         $t2ExpArg = if ($ExpertsT2) { " --experts-t2 $ExpertsT2" } else { '' }
         $overlayArg = if ($DenseOverlay) { " --dense-overlay $DenseOverlay" } else { '' }
         $thinkArg = if ($ThinkingBudget -gt 0) { " --thinking-budget $ThinkingBudget" } else { '' }
-        $presetArg = if ($Usable) {
-            ' --usable'
+        $envPairs = if ($NpuPairs -ge 0) { "export Q4_NPU_MOE_PAIRS=$NpuPairs; " } else { '' }
+        $tapArg = if ($TapMode -ge 0) { " --dflash2-tap-mode $TapMode" } else { '' }
+        if ($Usable) {
+            $presetArg = ' --usable'
         } else {
-            ' --threads 6 --t2-mb 3328 --verify-m 5'
+            $th = if ($Threads -gt 0) { $Threads } else { 6 }
+            $t2 = if ($T2Mb -gt 0) { $T2Mb } else { 2560 }
+            $vm = if ($VerifyM -gt 0) { $VerifyM } else { 5 }
+            $presetArg = " --threads $th --t2-mb $t2 --verify-m $vm"
         }
         $m4Arg = if ($M4) {
-            ' --cecar --cecar-tau 2 --ace /data/local/tmp/qwen4/qwen4_ace.bin --spec-tail-ram-only --max-ufs-miss 2 --evict'
+            $aceRelArg = if ($AceRel -ge 0.0) { " --ace-rel $AceRel" } else { '' }
+            $aceMinKArg = if ($AceMinK -gt 0) { " --ace-min-k $AceMinK" } else { '' }
+            " --cecar --cecar-tau 2 --ace /data/local/tmp/qwen4/qwen4_ace.bin$aceRelArg$aceMinKArg --spec-tail-ram-only --max-ufs-miss 2 --evict"
         } else { '' }
-        $cmd = "pkill -x qwen4_android 2>/dev/null || true; sleep 0.3; unset LD_LIBRARY_PATH; export ADSP_LIBRARY_PATH='/data/local/tmp;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp'; setsid nohup /data/local/tmp/qwen4_android --dir /data/local/tmp/qwen4 --dense qwen4_dense_q4.bin$expArg$t2ExpArg$overlayArg$thinkArg --npu --pin-perf-cores --io-threads 6 --spec-p 3 --cache-mb 2048$presetArg$m4Arg --npu-hc --npu-gemm-out --dflash2 --max-seq 131072 --serve 8765 </dev/null >/data/local/tmp/hexa_srv.log 2>&1 &"
+        $cmd = "pkill -x qwen4_android 2>/dev/null || true; sleep 0.3; unset LD_LIBRARY_PATH; export ADSP_LIBRARY_PATH='/data/local/tmp;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp'; ${envPairs}setsid nohup /data/local/tmp/qwen4_android --dir /data/local/tmp/qwen4 --dense qwen4_dense_q4.bin$expArg$t2ExpArg$overlayArg$thinkArg --npu --pin-perf-cores --io-threads 6 --spec-p 3 --cache-mb 2048$presetArg$m4Arg --npu-hc --npu-gemm-out --dflash2$tapArg --max-seq 131072 --serve 8765 </dev/null >/data/local/tmp/hexa_srv.log 2>&1 &"
         & adb @adbArgs shell $cmd
         Start-Sleep -Seconds 2
         & adb @adbArgs forward tcp:8765 tcp:8765 | Out-Null
