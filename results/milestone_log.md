@@ -114,7 +114,14 @@ Locked **`--io-threads 6`** (+29% over `QD=4`, +10% over `QD=3` under 4T DRAM co
 ### 4. M3 10-Min Thermal Soak (`results/m3_thermal_soak.json`, 23 Turns / 684s, `thermal_prep` Restored)
 - Live `/v1/status` cold start: `tok_s=7.04`, `dense_ms=27.65`, `moe_iow_ms=47.81`, `moe_npu_ms=15.12`, `ram_slots=3,816` (`t1=1,560 + t2=2,256`), `cache_hit=90.3%`, `mem_avail_mb=751`, `kvswap_pages=0`, `pin_perf_cores=true`, `io_threads=6`.
 - Soak summary: `min1=6.29 tok/s`, `steady=4.65 tok/s` (`throttle_drop=26.0%`, down from M1's `33.4%`), `chat_avg=4.79`, `code_avg=4.83`, **`moe_iow_ms=14.2–19.6 ms`** steady (single `39.0 ms` spike at turn 12; ~40% lower than M1's `20.9–29.8 ms`), `end_cache_hit=89.9%`, `max_temp_c=70.6°C`, `peak_vmrss_mb=3,491 MB`, `min_mem_avail_mb=956 MB`, `max_kvswap_pages=0`.
-- **Stack 1 Exit Gate note:** `eval_quality_gate.py` passed `probe (72 km/h, 112 tok)`, `m01 (888)`, and `m02 (121)` before `R5CY204B9GB` disconnected from ADB. Full exit gate re-run queued for device reconnect.
+- **Stack 1 Exit Quality Gate (`results/m3_quality_gate.json`, `thermal_prep` enabled/restored):**
+  - **Math 31-tok probe:** **PASS** (`72 km/h`, `120` tok, `7.19 tok/s`)
+  - **Math/Logic suite:** **`20/20` (`100.0%`, `105.26%` rel vs baseline `19/20`)**, `avg=6.29 tok/s`
+  - **Coding suite:** **`20/20` (`100.0%`, `0` literal typos)**, `avg=7.99 tok/s` (peak `9.81 tok/s`)
+  - **Tool-Call JSON suite:** `8/10` (`80.0%`, `0` arg mismatches; `t06`/`t10` `missing_tool_call`)
+  - **Multi-turn stability:** `1,300` tok, **`0` loops**, **`lambda_len = 1.000`**
+  - **Memory / cache:** `mem_avail_mb = 1,519 MB`, `kvswap_pages = 0`, `cache_hit = 81.8%`, `ram_slots = 2,568`, `HVX_VMEM_R29 = 88`.
+  - **Stack 1 (M1–M3) COMPLETE — advancing to Stack 2 (M4).**
 
 ---
 
