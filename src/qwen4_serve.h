@@ -638,7 +638,7 @@ static int srv_ensure_loaded_locked(void) {
     if (rc == 0) {
         g_srv.model.npu_hc = g_srv.npu_hc;
         g_srv.model.npu_gemm_out = g_srv.npu_gemm_out;
-        g_srv.model.t2_mem_floor_mb = g_srv.standalone_npu ? 950 : 750;
+        g_srv.model.t2_mem_floor_mb = g_srv.standalone_npu ? 950 : 620;
         snprintf(g_srv.model.kvswap_dir, sizeof(g_srv.model.kvswap_dir), "%s", g_srv.state_dir);
         if (g_srv.df2_wanted) {
             int max_vm = (g_srv.df2_verify_m >= 5) ? g_srv.df2_verify_m : 5;
@@ -651,9 +651,15 @@ static int srv_ensure_loaded_locked(void) {
             /* Fallback to MTP (434 MiB) only when DFlash2 is absent/disabled */
             mtp_rc = q4_mtp_load(&g_srv.mtp, &g_srv.model, g_srv.dir, 434, 2);
         }
-        int want_t2 = (g_srv.t2_mb > 0) ? g_srv.t2_mb : (g_srv.standalone_npu ? 2048 : 2560);
-        expert_cache_attach_tier2(&g_srv.model.experts, want_t2, g_srv.standalone_npu ? 950 : 750);
-        if ((g_ec_prewarm || g_srv.standalone_npu) && g_srv.state_dir[0] && g_srv.model_fp != 0u) {
+        int want_t2 = (g_srv.t2_mb > 0) ? g_srv.t2_mb : (g_srv.standalone_npu ? 2048 : 3328);
+        expert_cache_attach_tier2(&g_srv.model.experts, want_t2, g_srv.standalone_npu ? 950 : 620);
+        if (g_moecore_enable) {
+            char mpath[512];
+            if (g_moecore_path[0]) snprintf(mpath, sizeof(mpath), "%s", g_moecore_path);
+            else snprintf(mpath, sizeof(mpath), "%s/qwen4_moecore_slots.bin", g_srv.dir);
+            ec_load_moecore(&g_srv.model.experts, mpath, &g_srv.model.pool, 1);
+        }
+        if ((g_ec_prewarm || g_srv.standalone_npu) && !g_srv.model.experts.moecore_loaded && g_srv.state_dir[0] && g_srv.model_fp != 0u) {
             char hpath[512];
             snprintf(hpath, sizeof(hpath), "%s/hot_%08x.bin", g_srv.state_dir, g_srv.model_fp);
             ec_prewarm_tier1_path(&g_srv.model.experts, &g_srv.model.pool, hpath, 75);

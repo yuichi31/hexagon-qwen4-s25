@@ -1,0 +1,192 @@
+{
+  "url": "http://127.0.0.1:8765",
+  "timestamp": "2026-12-24T18:32:40+0800",
+  "math_probe": {
+    "pass": true,
+    "tokens": 112,
+    "tok_s": 7.03,
+    "text": "## Average Speed Calculation\n\n**Step 1: Total distance**\n\n120 km + 60 km = **180 km**\n\n**Step 2: Total time**\n\n1.5 hours + 1 hour = **2.5 hours**\n\n**Step 3: Average speed**\n\n$$\\text{Average speed} = \\frac{\\text{Total distance}}{\\text{Total time}} = \\frac{180}{2.5} = \\boxed{72 \\text{ km/h}}$$"
+  },
+  "math_logic": [
+    {
+      "id": "m01",
+      "expected": "888",
+      "pass": true,
+      "tokens": 3,
+      "tok_s": 6.37,
+      "text": "888"
+    },
+    {
+      "id": "m02",
+      "expected": "121",
+      "pass": true,
+      "tokens": 38,
+      "tok_s": 5.0,
+      "text": "1024 / 16 = 64, and 19 \u00d7 3 = 57.\n\n64 + 57 = **121**"
+    },
+    {
+      "id": "m03",
+      "expected": "69",
+      "pass": true,
+      "tokens": 2,
+      "tok_s": 2.94,
+      "text": "69"
+    },
+    {
+      "id": "m04",
+      "expected": "17",
+      "pass": false,
+      "tokens": 1,
+      "tok_s": 2.97,
+      "text": "5"
+    }
+  ],
+  "coding": [
+    {
+      "id": "c01",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 93,
+      "tok_s": 5.97,
+      "text": "```python\ndef binary_search(arr, target):\n    left, right = 0, len(arr) - 1\n    while left <= right:\n        mid = (left + right) // 2\n        if arr[mid] == target:\n            return mid\n        elif arr[mid] < target:\n            left = mid + 1\n        else:\n            right = mid - 1\n    return -1\n```"
+    },
+    {
+      "id": "c02",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 38,
+      "tok_s": 5.34,
+      "text": "```python\ndef is_palindrome(s):\n    cleaned = ''.join(c for c in s.lower() if c.isalnum())\n    return cleaned == cleaned[::-1]\n```"
+    },
+    {
+      "id": "c03",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 103,
+      "tok_s": 4.5,
+      "text": "```python\ndef merge_intervals(intervals):\n    if not intervals:\n        return []\n    intervals.sort(key=lambda x: x[0])\n    merged = [list(intervals[0])]\n    for start, end in intervals[1:]:\n        if start <= merged[-1][1]:\n            merged[-1][1] = max(merged[-1][1], end)\n        else:\n            merged.append([start, end])\n    return merged\n```"
+    },
+    {
+      "id": "c04",
+      "lang": "py",
+      "pass": true,
+      "detail": "ok",
+      "tokens": 43,
+      "tok_s": 3.31,
+      "text": "```python\ndef fib(n):\n    a, b = 0, 1\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n```"
+    }
+  ],
+  "tool_json": [
+    {
+      "id": "t01",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "read_device_file",
+        "arguments": {
+          "path": "/data/local/tmp/qwen4/qwen4_tok.bin",
+          "max_bytes": 4096
+        }
+      },
+      "wall_s": 69.005
+    },
+    {
+      "id": "t02",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "run_ufs_bench",
+        "arguments": {
+          "file": "/data/local/tmp/qwen4/qwen4_experts_q3.bin",
+          "threads": 4,
+          "direct": true
+        }
+      },
+      "wall_s": 80.683
+    },
+    {
+      "id": "t03",
+      "pass": true,
+      "detail": "tool_calls:ok",
+      "parsed": {
+        "name": "set_server_config",
+        "arguments": {
+          "t2_mb": 2560,
+          "verify_m": 5,
+          "pin_perf_cores": true
+        }
+      },
+      "wall_s": 129.803
+    }
+  ],
+  "multiturn": [],
+  "status": {
+    "ok": true,
+    "loaded": true,
+    "loading": false,
+    "busy": false,
+    "mode": "4bit",
+    "mtp": false,
+    "mtp_accept": 0.0,
+    "npu_ready": true,
+    "standalone_npu": false,
+    "qsa_active": false,
+    "vision_ready": true,
+    "embed_bf16": false,
+    "engram_bf16": false,
+    "loop_available": false,
+    "loop_mode": "off",
+    "model_dir": "/data/local/tmp/qwen4",
+    "model_fp": "62b00b53",
+    "state_id": "",
+    "tok_s": 0.84,
+    "dense_ms": 90.76,
+    "moe_iow_ms": 56.98,
+    "moe_npu_ms": 16.4,
+    "pin_perf_cores": true,
+    "io_threads": 6,
+    "pos": 496,
+    "max_seq": 131072,
+    "cache_hit": 88.7,
+    "mem_avail_mb": 1179,
+    "t1_slots": 1560,
+    "t2_slots": 2208,
+    "ram_slots": 3768,
+    "dflash2_ready": true,
+    "dflash2_verify_m": 5,
+    "dflash2_accept_pct": 32.6,
+    "exl3_active": false,
+    "kvswap_pages": 0,
+    "spec_hit_rate": 41.2,
+    "adp": "62/46/100/0"
+  },
+  "summary": {
+    "math_probe_pass": true,
+    "math_logic_pass": 3,
+    "math_logic_total": 4,
+    "math_logic_pct": 75.0,
+    "coding_pass": 4,
+    "coding_total": 4,
+    "coding_pct": 100.0,
+    "coding_literal_typos": 0,
+    "tool_json_pass": 3,
+    "tool_json_total": 3,
+    "tool_json_pct": 100.0,
+    "tool_mismatches": 0,
+    "multiturn_tokens": 0,
+    "multiturn_loops": 0,
+    "avg_tok_s_math": 4.32,
+    "avg_tok_s_code": 4.78,
+    "cache_hit": 88.7,
+    "dflash2_accept_pct": 32.6,
+    "ram_slots": 3768,
+    "mem_avail_mb": 1179,
+    "kvswap_pages": 0,
+    "dense_ms": 90.76,
+    "moe_iow_ms": 56.98,
+    "moe_npu_ms": 16.4
+  }
+}

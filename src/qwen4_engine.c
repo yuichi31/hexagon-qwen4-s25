@@ -1343,8 +1343,125 @@ typedef struct {
     size_t   expert_stride; /* Q4_EXPERT_STRIDE (1,769,472), Q4_EXL3_SLAB_BYTES (1,196,032), or Q4_Q3_SLAB_BYTES (1,376,256) */
     uint64_t file_data_off; /* 0 for raw Q4 experts, 4096 for Q4EXL301 / Q4Q3G641 */
     uint64_t seen_in_step[Q4_LAYERS][4]; /* 1.28 KB bitmap: at most 1 W-TinyLFU touch per (layer, exp) across loop passes */
-    uint8_t *direct_bounce[Q4_TOP_K]; /* 8 dedicated 1.77 MB 4KB-aligned buffers (zero aliasing for 1..8 misses) */
+    uint8_t *direct_bounce[Q4_TOP_K]; /* 8 dedicated 4KB-aligned bounce buffers (sized to expert_stride) */
+    int moecore_loaded;
+    int layer_target[Q4_LAYERS]; /* MoE-CORE non-uniform target slot budget K_l scaled to live n_slots */
+    int layer_count[Q4_LAYERS];  /* live resident slot count per layer */
 } expert_cache_t;
+
+static int g_moecore_enable = 1;
+static char g_moecore_path[512] = "";
+
+/* Keep ec->layer_count[l] strictly synchronized on every slot_key write/eviction! */
+static inline void ec_set_slot_key(expert_cache_t *ec, int slot, int new_key) {
+    int old_k = ec->slot_key[slot];
+    if (old_k >= 0) {
+        int ol = old_k / Q4_N_EXPERTS;
+        if (ol >= 0 && ol < Q4_LAYERS && ec->layer_count[ol] > 0) ec->layer_count[ol]--;
+    }
+    ec->slot_key[slot] = new_key;
+    if (new_key >= 0) {
+        int nl = new_key / Q4_N_EXPERTS;
+        if (nl >= 0 && nl < Q4_LAYERS) ec->layer_count[nl]++;
+    }
+}
+
+/* Load MoE-CORE ("Q4MCOR01") per-layer slot shares + optional LBA-sorted Tier-1 pre-warm. */
+static int ec_load_moecore(expert_cache_t *ec, const char *path, cpu_pool_t *pool, int do_prewarm) {
+    if (!ec || !g_moecore_enable || !path || !path[0]) return 0;
+    FILE *fr = fopen(path, "rb");
+    if (!fr) return 0;
+    char magic[8];
+    uint32_t hdr[4];
+    float shares[Q4_LAYERS];
+    const int N = Q4_LAYERS * Q4_N_EXPERTS;
+    uint32_t *counts = (uint32_t *)malloc((size_t)N * sizeof(uint32_t));
+    if (!counts || fread(magic, 1, 8, fr) != 8 || memcmp(magic, "Q4MCOR01", 8) != 0 ||
+        fread(hdr, 4, 4, fr) != 4 || hdr[0] != Q4_LAYERS || hdr[1] != Q4_N_EXPERTS ||
+        fread(shares, sizeof(float), Q4_LAYERS, fr) != Q4_LAYERS ||
+        fread(counts, sizeof(uint32_t), (size_t)N, fr) != (size_t)N) {
+        free(counts);
+        fclose(fr);
+        return -1;
+    }
+    fclose(fr);
+
+    int kmin = 256, kmax = 0, ksum = 0;
+    for (int l = 0; l < Q4_LAYERS; l++) {
+        int kl = (int)(shares[l] * (float)ec->n_slots + 0.5f);
+        if (kl < 8) kl = 8;
+        if (kl > Q4_N_EXPERTS) kl = Q4_N_EXPERTS;
+        ec->layer_target[l] = kl;
+        if (kl < kmin) kmin = kl;
+        if (kl > kmax) kmax = kl;
+        ksum += kl;
+    }
+    ec->moecore_loaded = 1;
+    HEXA_LOG("[MoE-CORE] Loaded %s -> scaled to %d slots (K_l=[%d..%d], sum=%d)",
+             path, ec->n_slots, kmin, kmax, ksum);
+
+    if (do_prewarm && ec->n_tier1 > 0 && ec->slots) {
+        int *order = (int *)malloc((size_t)N * sizeof(int));
+        if (order) {
+            int n_nz = 0;
+            for (int i = 0; i < N; i++) if (counts[i] > 0 && ec->key_to_slot[i] < 0) order[n_nz++] = i;
+            int cap_warm = (ec->n_tier1 * 90) / 100;
+            if (cap_warm > ec->n_tier1) cap_warm = ec->n_tier1;
+            int n_warm = (n_nz < cap_warm) ? n_nz : cap_warm;
+            /* Collect empty Tier-1 slots */
+            int *eslots = (int *)malloc((size_t)ec->n_tier1 * sizeof(int));
+            int n_empty = 0;
+            if (eslots) {
+                for (int s = 0; s < ec->n_tier1; s++) if (ec->slot_key[s] < 0) eslots[n_empty++] = s;
+                if (n_warm > n_empty) n_warm = n_empty;
+                if (n_warm > 0) {
+                    for (int i = 0; i < n_warm; i++) {
+                        int best = i;
+                        uint32_t bv = counts[order[i]];
+                        for (int j = i + 1; j < n_nz; j++) {
+                            if (counts[order[j]] > bv) { bv = counts[order[j]]; best = j; }
+                        }
+                        int tmp = order[i]; order[i] = order[best]; order[best] = tmp;
+                    }
+                    /* LBA sort ascending for sequential UFS read */
+                    for (int i = 1; i < n_warm; i++) {
+                        int kv = order[i], j = i - 1;
+                        while (j >= 0 && order[j] > kv) { order[j + 1] = order[j]; j--; }
+                        order[j + 1] = kv;
+                    }
+                    double t0 = now_s();
+                    /* Read into empty slots directly */
+                    for (int i = 0; i < n_warm; i++) {
+                        int key = order[i];
+                        int s = eslots[i];
+                        off_t off = (off_t)ec->file_data_off + (off_t)key * (off_t)ec->expert_stride;
+                        size_t done = 0;
+                        while (done < ec->expert_stride) {
+                            ssize_t r = pread(ec->fd_normal, ec->slots[s].host + done, ec->expert_stride - done, off + (off_t)done);
+                            if (r <= 0) break;
+                            done += (size_t)r;
+                        }
+                        if (done == ec->expert_stride) {
+                            ec_set_slot_key(ec, s, key);
+                            ec->slot_lru[s] = ++ec->clock;
+                            ec->key_to_slot[key] = s;
+                            if (ec->slot_dirty) ec->slot_dirty[s] = 1;
+                            if (ec->key_freq && ec->key_freq[key] < 2u) ec->key_freq[key] = 2u;
+                        }
+                    }
+                    double dt = now_s() - t0;
+                    HEXA_LOG("[MoE-CORE] Pre-warmed %d/%d Tier-1 slots (%.0f MB) in %.2fs (%.0f MB/s)",
+                             n_warm, ec->n_tier1, ((double)n_warm * ec->expert_stride) / (1024.0 * 1024.0),
+                             dt, ((double)n_warm * ec->expert_stride) / (dt * 1e6 + 1e-9));
+                }
+                free(eslots);
+            }
+            free(order);
+        }
+    }
+    free(counts);
+    return 1;
+}
 
 static inline void ec_step_reset_seen(expert_cache_t *ec) {
     memset(ec->seen_in_step, 0, sizeof(ec->seen_in_step));
@@ -1499,7 +1616,7 @@ static int ec_prewarm_tier1_path(expert_cache_t *ec, cpu_pool_t *pool, const cha
     ec->clock++;
     for (int s = 0; s < n_warm; s++) {
         int key = order[s];
-        ec->slot_key[s] = key;
+        ec_set_slot_key(ec, s, key);
         ec->slot_lru[s] = ec->clock;
         ec->key_to_slot[key] = s;
         if (ec->slot_dirty) ec->slot_dirty[s] = 1;
@@ -1507,8 +1624,8 @@ static int ec_prewarm_tier1_path(expert_cache_t *ec, cpu_pool_t *pool, const cha
     }
     double dt = now_s() - t0;
     HEXA_LOG("[HOT-EXP] Pre-warmed %d/%d Tier-1 NPU slots (%.0f MB) in %.2fs (%.0f MB/s)",
-             n_warm, ec->n_tier1, ((double)n_warm * Q4_EXPERT_STRIDE) / (1024.0 * 1024.0),
-             dt, ((double)n_warm * Q4_EXPERT_STRIDE) / (dt * 1e6 + 1e-9));
+             n_warm, ec->n_tier1, ((double)n_warm * ec->expert_stride) / (1024.0 * 1024.0),
+             dt, ((double)n_warm * ec->expert_stride) / (dt * 1e6 + 1e-9));
     free(order);
     free(counts);
     return n_warm;
@@ -1533,6 +1650,10 @@ static inline int ec_pick_victim_range(const expert_cache_t *ec, int lo, int hi,
             return s; /* Empty slot wins immediately! */
         }
         int f = ec->key_freq ? (int)ec->key_freq[k] : 1;
+        if (ec->moecore_loaded) {
+            int l = k / Q4_N_EXPERTS;
+            if (l >= 0 && l < Q4_LAYERS && ec->layer_count[l] > ec->layer_target[l]) f -= 2;
+        }
         uint64_t lru = ec->slot_lru[s];
         if (f < best_f || (f == best_f && lru < best_lru)) {
             best_f = f;
@@ -1591,10 +1712,10 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
     if (npu && npu->enabled) {
         ec->npu_backed = 1;
         for (int b = 0; b < 8; b++) {
-            if (posix_memalign((void **)&ec->direct_bounce[b], 4096, Q4_EXPERT_STRIDE) != 0) ec->direct_bounce[b] = NULL;
+            if (posix_memalign((void **)&ec->direct_bounce[b], 4096, ec->expert_stride) != 0) ec->direct_bounce[b] = NULL;
         }
-        /* Always map 16 MB zero-copy miss staging buffer */
-        size_t miss_sz = ((size_t)Q4_TOP_K * Q4_EXPERT_STRIDE + 0xfffffull) & ~0xfffffull;
+        /* Always map zero-copy miss staging buffer sized to active expert_stride */
+        size_t miss_sz = ((size_t)Q4_TOP_K * ec->expert_stride + 0xfffffull) & ~0xfffffull;
         npu_chunk_t mc;
         if (npu_map_chunk(npu, miss_sz, &mc) != 0) {
             fprintf(stderr, "FATAL: failed mapping NPU expert miss buffer\n");
@@ -1713,7 +1834,7 @@ static void expert_cache_shrink_tier2(expert_cache_t *ec, int keep_chunks) {
         for (int s = start; s < ec->n_slots; s++) {
             int k = ec->slot_key[s];
             if (k >= 0 && ec->key_to_slot[k] == s) ec->key_to_slot[k] = -1;
-            ec->slot_key[s] = -1;
+            ec_set_slot_key(ec, s, -1);
             ec->slot_lru[s] = 0;
             if (!ec->t2_chunks[ci] && ec->slots) {
                 free(ec->slots[s].host);
@@ -5208,6 +5329,11 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--engram") == 0 && i + 1 < argc) g_engram_name = argv[++i];
         else if (strcmp(argv[i], "--prewarm") == 0) g_ec_prewarm = 1;
         else if (strcmp(argv[i], "--save-hot") == 0) g_ec_save_hot = 1;
+        else if (strcmp(argv[i], "--moecore") == 0 && i + 1 < argc) {
+            snprintf(g_moecore_path, sizeof(g_moecore_path), "%s", argv[++i]);
+            g_moecore_enable = 1;
+        }
+        else if (strcmp(argv[i], "--no-moecore") == 0) g_moecore_enable = 0;
         else if (strcmp(argv[i], "--auto-think-tools") == 0) g_auto_think_tools = 1;
         else if (strcmp(argv[i], "--no-auto-think-tools") == 0) g_auto_think_tools = 0;
         else if (strcmp(argv[i], "--prompt") == 0 && i + 1 < argc) prompt = argv[++i];
@@ -5556,8 +5682,14 @@ int main(int argc, char **argv) {
                     cpath, m.csv.vocab_n, m.csv.dim, m.csv.n_clusters, m.csv.eps_acc, m.csv_verify);
         }
     }
-    expert_cache_attach_tier2(&m.experts, t2_mb, 750);
-    if (g_ec_prewarm) {
+    expert_cache_attach_tier2(&m.experts, t2_mb, 620);
+    if (g_moecore_enable) {
+        char mpath[512];
+        if (g_moecore_path[0]) snprintf(mpath, sizeof(mpath), "%s", g_moecore_path);
+        else snprintf(mpath, sizeof(mpath), "%s/qwen4_moecore_slots.bin", dir);
+        ec_load_moecore(&m.experts, mpath, &m.pool, g_ec_prewarm);
+    }
+    if (g_ec_prewarm && !m.experts.moecore_loaded) {
         char hpath[512];
         snprintf(hpath, sizeof(hpath), "%s/qwen4_hot_experts.bin", dir);
         ec_prewarm_tier1_path(&m.experts, &m.pool, hpath, 100);

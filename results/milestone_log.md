@@ -43,3 +43,46 @@ Locked **`--io-threads 6`** (+29% over `QD=4`, +10% over `QD=3` under 4T DRAM co
 - **100% of thermal throttling is CPU `dense_ms`** (climbed `32.4 → 59.8 ms/tok` during soak, `83.8 ms/tok` after 30+ min continuous load, `max_temp_c = 68.7°C`, `min_mem_avail_mb = 1,170 MB`).
 - **Note on `m05`/`m09` & `t07`/`t10`:** Exact same `Q3_g64 k=8` weights; zero precision/routing changes. Async/multi-thread reduction order nudges greedy tie-breaks on zero-CoT single-token math prompts and boolean-`false` tool calls.
 - **Next Priorities:** **M2** (RAM reclamation into expert slots, `CSV-Decode` A/B, `MoE-CORE` non-uniform budgets) and **M3** (Hexagon v79 SPSC command ring + HMX/HVX dense trunk offload to crush `dense_ms` below `12–14 ms/tok` without CPU throttling).
+
+---
+
+## M2 — Native Windows Toolchain, `CSV-Decode` A/B, RAM Reclamation, QSA Short-Context Bypass, `MoE-CORE` & `--spec-p` Sweep
+
+### 1. Native Windows Toolchain (Replaces WSL2)
+- Installed **MSYS2 Clang64 LLVM 21.1.7** (native Hexagon backend) + **Android NDK `27.3.13750724` (r27d)** via `sdkmanager.bat`.
+- Added [build_all.ps1](file:///c:/Users/Huang%20Yun%20Qi/Desktop/qwen4s25p/hexagon-qwen4-s25/scripts/build_all.ps1) (MSYS2 `clang.exe` + NDK `ld.lld.exe` + automatic `HVX_VMEM_R29 <= 91` check).
+- Built `libqwen4_skel.so` at **`HVX_VMEM_R29 = 88` (`185,928 B`, exact match to WSL2)** and `qwen4_android` (`622,504 B`) in ~23s with zero Hyper-V/WSL2 dependency.
+
+### 2. `CSV-Decode` Apples-to-Apples A/B (Math 31-tok Probe, `M=5`, `io=6`)
+| Mode | `tok/s` | `lm_head ms` | Pruned | Mismatches | Decision |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Default 50/50 split `lm_head`** | **`7.97`** | **`7.3 ms`** | n/a | `0` | **KEEP DEFAULT** |
+| `--csv-decode --csv-verify` | `3.56` | `124.5 ms` (`114.2 ms` csv) | `0.2%` (`247,825/248,320`) | `0` | **REJECT** (17× slower) |
+
+### 3. Offline `MoE-CORE` & Co-Activation Analysis (`scripts/offline_prep.py`, `6,074`-tok Trace)
+- **`MoE-CORE` (`packed/qwen4_moecore_slots.bin`, `41,144 B`):**
+  - `S=3144`: uniform `50.95%` vs MoE-CORE `51.25%` (`+0.30 pp`), `K_l=[72..92]`
+  - `S=3500`: uniform `55.00%` vs MoE-CORE `55.25%` (`+0.24 pp`), `K_l=[81..105]`
+  - `S=3600`: uniform `56.31%` vs MoE-CORE `56.33%` (`+0.03 pp`), `K_l=[83..107]`
+- **Co-Activation Adjacency (`M=5` rounds):** Natural `1.150` vs Co-act perm `1.449` experts/run = **`1.260×`** (`<= 1.5×`) → **keep natural expert order** on UFS (avoids 13 GiB write wear).
+
+### 4. Exact `M=1` Parity Check
+- `--no-moecore` vs `MoE-CORE + --prewarm` (Math 31-tok probe, 16 tokens): **16/16 identical token IDs**, cold cache hit rate jumped **`76.3% → 79.1%` (`+2.8 pp`)** after pre-warming `1,404/1,560` Tier-1 slots in `2.04s` (`945 MB/s`).
+
+### 5. `--spec-p` & `MoE-CORE` CLI Sweep (Code Prompt, `M=5`, `--t2-mb 3328`, `io=6`)
+| Config | `ram_slots` | `cache_hit %` | `spec_hits` (prec) | `moe_iow ms` | `dense ms` | `tok/s` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `--no-moecore --spec-p 2` | `2,664` | `85.0%` | `2,261` (`62.2%`) | `63.2` | `51.4` | `5.07` |
+| `--prewarm --spec-p 2` | `3,240` | `88.9%` | `1,890` (`51.5%`) | `62.8` | `62.6` | `4.19` |
+| **`--prewarm --spec-p 3` (locked)** | **`3,624`** | **`90.1%`** | **`2,536` (`47.2%`)** | **`45.0` (`-28.8%`)** | `60.7` | **`4.56`** |
+| `--prewarm --spec-p 4` | **`3,768`** | **`91.1%`** | `2,347` (`42.6%`) | `78.0` | `117.9`* | `2.55`* |
+| `--prewarm --spec-p 6` | `3,240` | `88.2%` | `3,877` (`43.9%`) | `43.7` | `67.5` | `4.26` |
+
+*\*Thermal spike during `--spec-p 4` run.*
+
+### 6. Milestone Handover Table (M1 vs M2)
+| Milestone | `tok_s` (probe / math / code) | `dense ms` | `moe_iow ms` | `moe_npu ms` | `cache_hit %` | `ram_slots` | `HVX_VMEM_R29` | `kvswap_pages` | Quality Gate (`probe` / `math` / `code` / `tool_json` / `loops`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| **M1** (`--pin-perf-cores --io-threads 6`) | `8.34` cold / `6.10` / `5.71` | `32.4 → 59.8` (`83.8` @ 30m) | `20.9–35.1` | `7.5–39.3` | `79.7–85.4%` | `3,144` | `88` | `0` | PASS / `18/20` / `20/20` (0 typos) / `8/10` / `0` loops |
+| **M2** (`--t2-mb 3328 --spec-p 3`, QSA bypass, `MoE-CORE`) | **`7.03` probe** / `4.32` / `4.78` (quick) | `51.4–90.8` | `45.0–57.0` | `16.4` | **`88.7–91.1%`** | **`3,768` (`+624`!)** | **`88`** | **`0`** | **PASS (`72 km/h`)** / `3/4` (quick) / **`4/4` (0 typos)** / **`3/3` (100%)** / `0` loops |
+

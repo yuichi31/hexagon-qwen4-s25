@@ -11,7 +11,7 @@ CMD="${1:-start}"
 
 case "$CMD" in
   start)
-    "$ADB" "${ADB_ARGS[@]}" shell "killall qwen4_android 2>/dev/null || true; sleep 0.3; unset LD_LIBRARY_PATH; export ADSP_LIBRARY_PATH='/data/local/tmp;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp'; setsid /data/local/tmp/qwen4_android --dir /data/local/tmp/qwen4 --dense qwen4_dense_q4.bin --npu --threads 6 --pin-perf-cores --io-threads 6 --cache-mb 2048 --t2-mb 2560 --npu-hc --npu-gemm-out --dflash2 --verify-m 5 --max-seq 131072 --serve 8765 </dev/null >/data/local/tmp/hexa_srv.log 2>&1 &"
+    "$ADB" "${ADB_ARGS[@]}" shell "killall qwen4_android 2>/dev/null || true; sleep 0.3; unset LD_LIBRARY_PATH; export ADSP_LIBRARY_PATH='/data/local/tmp;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp'; setsid /data/local/tmp/qwen4_android --dir /data/local/tmp/qwen4 --dense qwen4_dense_q4.bin --npu --threads 6 --pin-perf-cores --io-threads 6 --spec-p 3 --cache-mb 2048 --t2-mb 3328 --npu-hc --npu-gemm-out --dflash2 --verify-m 5 --max-seq 131072 --serve 8765 </dev/null >/data/local/tmp/hexa_srv.log 2>&1 &"
     sleep 1
     "$ADB" "${ADB_ARGS[@]}" shell "cat /data/local/tmp/hexa_srv.log"
     ;;

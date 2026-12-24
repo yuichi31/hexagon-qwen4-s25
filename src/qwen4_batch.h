@@ -4027,6 +4027,9 @@ static void run_full_attn_batch_ex2(q4_model_t *m, int l, const float *x_all, in
                                     int skip_out_proj) {
     const layer_weights_t *lw = &m->layers[l];
     const int has_qsa = (lw->qsa_q_norm != NULL && lw->qsa_k_norm != NULL && lw->qsa_qk.w != NULL);
+    const int qsa_need_q = (base_pos + B > Q4_QSA_TOPK * Q4_QSA_BLOCK);
+    const int qsa_r0 = qsa_need_q ? 0 : (Q4_QSA_HQ * Q4_QSA_HD);
+    const int qsa_r1 = (Q4_QSA_HQ + 1) * Q4_QSA_HD;
     f2a_dec_scr_t *ds = (B <= 6) ? ensure_dec_scratch() : NULL;
     float *qg_all     = ds ? ds->qg     : (float *)malloc((size_t)B * Q4_FA_HQ * Q4_FA_HD * 2 * sizeof(float));
     float *k_all      = ds ? ds->k      : (float *)malloc((size_t)B * Q4_FA_HKV * Q4_FA_HD * sizeof(float));
@@ -4049,20 +4052,20 @@ static void run_full_attn_batch_ex2(q4_model_t *m, int l, const float *x_all, in
             qmat_gemm_cpu_preq(&m->pool, &lw->fa_q, x_all, xqs, B, qg_all);
             qmat_gemm_cpu_preq(&m->pool, &lw->fa_k, x_all, xqs, B, k_all);
             qmat_gemm_cpu_preq(&m->pool, &lw->fa_v, x_all, xqs, B, v_all);
-            if (has_qsa) qmat_gemm_cpu_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B, qsa_qk_all);
+            if (has_qsa) qmat_gemm_cpu_rows_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B, qsa_qk_all, qsa_r0, qsa_r1);
         } else if (npu_r >= fq_dim) {
             npu_submit_q4_gemm1(&m->npu, &lw->fa_q, x_all, B);
             quantize_x_batch(x_all, B, Q4_D, 64, xqs);
             qmat_gemm_cpu_preq(&m->pool, &lw->fa_k, x_all, xqs, B, k_all);
             qmat_gemm_cpu_preq(&m->pool, &lw->fa_v, x_all, xqs, B, v_all);
-            if (has_qsa) qmat_gemm_cpu_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B, qsa_qk_all);
+            if (has_qsa) qmat_gemm_cpu_rows_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B, qsa_qk_all, qsa_r0, qsa_r1);
             npu_finish_q4_gemm1(&m->npu, fq_dim, B, qg_all);
         } else {
             npu_submit_q4_gemm1_rows(&m->npu, &lw->fa_q, x_all, B, 0, npu_r);
             quantize_x_batch(x_all, B, Q4_D, 64, xqs);
             qmat_gemm_cpu_preq(&m->pool, &lw->fa_k, x_all, xqs, B, k_all);
             qmat_gemm_cpu_preq(&m->pool, &lw->fa_v, x_all, xqs, B, v_all);
-            if (has_qsa) qmat_gemm_cpu_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B, qsa_qk_all);
+            if (has_qsa) qmat_gemm_cpu_rows_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B, qsa_qk_all, qsa_r0, qsa_r1);
             qmat_gemm_cpu_rows_preq(&m->pool, &lw->fa_q, x_all, xqs, B, qg_all, npu_r, fq_dim);
             npu_finish_q4_gemm1_rows(&m->npu, fq_dim, B, 0, npu_r, qg_all);
         }
@@ -4253,6 +4256,9 @@ static void run_full_attn_batch_loop_p1(q4_model_t *m, int l, const float *x_all
                                         int qi, float *out_all) {
     const layer_weights_t *lw = &m->layers[l];
     const int has_qsa = (lw->qsa_q_norm != NULL && lw->qsa_k_norm != NULL && lw->qsa_qk.w != NULL);
+    const int qsa_need_q = (orig_pos + B_act > Q4_QSA_TOPK * Q4_QSA_BLOCK);
+    const int qsa_r0 = qsa_need_q ? 0 : (Q4_QSA_HQ * Q4_QSA_HD);
+    const int qsa_r1 = (Q4_QSA_HQ + 1) * Q4_QSA_HD;
     f2a_dec_scr_t *ds = ensure_dec_scratch();
     float *qg_all     = ds->qg;
     float *k_all      = ds->k;
@@ -4267,7 +4273,7 @@ static void run_full_attn_batch_loop_p1(q4_model_t *m, int l, const float *x_all
         quantize_x_batch(x_all, B_act, Q4_D, 64, xqs);
         qmat_gemm_cpu_preq(&m->pool, &lw->fa_k, x_all, xqs, B_act, k_all);
         qmat_gemm_cpu_preq(&m->pool, &lw->fa_v, x_all, xqs, B_act, v_all);
-        if (has_qsa) qmat_gemm_cpu_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B_act, qsa_qk_all);
+        if (has_qsa) qmat_gemm_cpu_rows_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B_act, qsa_qk_all, qsa_r0, qsa_r1);
         npu_finish_q4_gemm1(&m->npu, Q4_FA_HQ * Q4_FA_HD * 2, B_act, qg_all);
     } else
 #endif
@@ -4276,7 +4282,7 @@ static void run_full_attn_batch_loop_p1(q4_model_t *m, int l, const float *x_all
         qmat_gemm_cpu_preq(&m->pool, &lw->fa_q, x_all, xqs, B_act, qg_all);
         qmat_gemm_cpu_preq(&m->pool, &lw->fa_k, x_all, xqs, B_act, k_all);
         qmat_gemm_cpu_preq(&m->pool, &lw->fa_v, x_all, xqs, B_act, v_all);
-        if (has_qsa) qmat_gemm_cpu_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B_act, qsa_qk_all);
+        if (has_qsa) qmat_gemm_cpu_rows_preq(&m->pool, &lw->qsa_qk, x_all, xqs, B_act, qsa_qk_all, qsa_r0, qsa_r1);
     }
     double tf1 = now_s();
     m->p_fa_proj_s += tf1 - tf0;
@@ -4589,7 +4595,7 @@ typedef struct {
     float    yd[6 * Q4_D];
 } batch_tls_t;
 
-#define Q4_SPEC_MAX       4
+#define Q4_SPEC_MAX       6
 #define Q4_DCOPY_MAX      20
 /* Tier-1 admission hysteresis & demotion filter (inspired by zenodante/hexagon-qwen4-v75, MIT):
  * cuts Phase-2 memcpy thrashing while improving cache hit rate with zero math approximation. */
@@ -5203,7 +5209,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
                     int v2 = (old_f >= Q4_T1_DEMOTE_MIN) ? ec_pick_victim_range(ec, ec->n_tier1, ec->n_slots, pinned, NULL, 0, &vf2) : -1;
                     if (v2 >= 0 && (vf2 == 0 || vf2 < old_f)) {
                         if (ec->slot_key[v2] >= 0) ec->key_to_slot[ec->slot_key[v2]] = -1;
-                        ec->slot_key[v2] = old_k;
+                        ec_set_slot_key(ec, v2, old_k);
                         ec->slot_lru[v2] = ec->slot_lru[victim];
                         ec->key_to_slot[old_k] = v2;
                         pinned[v2] = 1;
@@ -5215,7 +5221,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
                     ec->key_to_slot[old_k] = -1;
                 }
             }
-            ec->slot_key[victim] = key;
+            ec_set_slot_key(ec, victim, key);
             ec->slot_lru[victim] = ec->clock;
             ec->key_to_slot[key] = victim;
             if (!to_tier2 && ec->slot_dirty) ec->slot_dirty[victim] = 1;
@@ -5283,7 +5289,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
                     int v2 = (old_f >= Q4_T1_DEMOTE_MIN) ? ec_pick_victim_range(ec, ec->n_tier1, ec->n_slots, pinned, NULL, 0, &vf2) : -1;
                     if (v2 >= 0 && (vf2 == 0 || vf2 < old_f)) {
                         if (ec->slot_key[v2] >= 0) ec->key_to_slot[ec->slot_key[v2]] = -1;
-                        ec->slot_key[v2] = old_k;
+                        ec_set_slot_key(ec, v2, old_k);
                         ec->slot_lru[v2] = ec->slot_lru[victim];
                         ec->key_to_slot[old_k] = v2;
                         pinned[v2] = 1;
@@ -5295,7 +5301,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
                     ec->key_to_slot[old_k] = -1;
                 }
             }
-            ec->slot_key[victim] = key;
+            ec_set_slot_key(ec, victim, key);
             ec->slot_lru[victim] = ec->clock;
             ec->key_to_slot[key] = victim;
             if (!to_tier2 && ec->slot_dirty) ec->slot_dirty[victim] = 1;
@@ -5343,7 +5349,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
                     int v2 = (old_f >= Q4_T1_DEMOTE_MIN) ? ec_pick_victim_range(ec, ec->n_tier1, ec->n_slots, pinned, NULL, 0, &vf2) : -1;
                     if (v2 >= 0 && (vf2 == 0 || vf2 < old_f)) {
                         if (ec->slot_key[v2] >= 0) ec->key_to_slot[ec->slot_key[v2]] = -1;
-                        ec->slot_key[v2] = old_k;
+                        ec_set_slot_key(ec, v2, old_k);
                         ec->slot_lru[v2] = ec->slot_lru[v1];
                         ec->key_to_slot[old_k] = v2;
                         pinned[v2] = 1;
@@ -5352,9 +5358,9 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
                         ec->key_to_slot[old_k] = -1;
                     }
                 }
-                ec->slot_key[s2] = -1;
+                ec_set_slot_key(ec, s2, -1);
                 ec->slot_lru[s2] = 0;
-                ec->slot_key[v1] = key;
+                ec_set_slot_key(ec, v1, key);
                 ec->slot_lru[v1] = ec->clock;
                 ec->key_to_slot[key] = v1;
                 if (ec->slot_dirty) ec->slot_dirty[v1] = 1;
@@ -6864,7 +6870,7 @@ static void run_moe_mlp_macro(q4_model_t *m, int l, const float *x_all, int M, f
                 picked[best_u] = 1;
                 int ws = (w < n_et1) ? empty_t1[w] : empty_t2[w - n_et1];
                 int key = l * Q4_N_EXPERTS + exps[best_u].exp_id;
-                ec->slot_key[ws] = key;
+                ec_set_slot_key(ec, ws, key);
                 ec->slot_lru[ws] = ec->clock;
                 ec->key_to_slot[key] = ws;
                 ec_touch_freq(ec, key, best_nt > 8 ? 8 : best_nt);
@@ -6909,7 +6915,7 @@ static void run_moe_mlp_macro(q4_model_t *m, int l, const float *x_all, int M, f
                 if (ws < 0) break;
                 int old_key = ec->slot_key[ws];
                 if (old_key >= 0) ec->key_to_slot[old_key] = -1;
-                ec->slot_key[ws] = key;
+                ec_set_slot_key(ec, ws, key);
                 ec->slot_lru[ws] = ec->clock;
                 ec->key_to_slot[key] = ws;
                 if (ws < ec->n_tier1 && ec->slot_dirty) ec->slot_dirty[ws] = 1;
