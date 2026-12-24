@@ -1344,6 +1344,7 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
     int is_tool_role = (strcmp(role, "tool") == 0);
 
     int think = json_get_bool(body, "think", 0);
+    int max_think_tokens = (int)json_get_num(body, "max_thinking_tokens", 0);
     int reset = json_get_bool(body, "reset", 0);
     float temp = (float)json_get_num(body, "temp", 0.6);
     char loop_mode_str[16] = {0};
@@ -1742,7 +1743,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
 
     int32_t recent[64];
     int n_recent = 0;
+    if (max_think_tokens <= 0 && m->thinking_budget > 0) max_think_tokens = m->thinking_budget;
     int in_think = think;
+    int think_tokens = 0;
     int in_tool_call = 0;
     uint8_t utf_buf[64];
     size_t utf_len = 0;
@@ -1812,10 +1815,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
             float *draft_logits = (float *)malloc((size_t)Q4_VOCAB * sizeof(float));
             while (!stop_gen && generated < max_tokens && draft_logits) {
                 if (atomic_load(&g_srv.abort_gen) || m->state.pos + Q4_DFLASH2_MAX_M + 2 >= m->state.max_seq) break;
-                int cur_m = 3;
-                if (g_srv.df2.ema_accept >= 0.85f && g_srv.df2.verify_m >= 5) cur_m = 5;
-                else if (g_srv.df2.ema_accept >= 0.78f && g_srv.df2.verify_m >= 4) cur_m = 4;
-                if (cur_m > g_srv.df2.verify_m) cur_m = g_srv.df2.verify_m;
+                int cur_m = q4_evict_choose_m(g_srv.df2.verify_m, g_srv.df2.ema_accept,
+                                              g_srv.df2.last_min_top1_prob,
+                                              (int)m->last_round_unique_misses, &m->routing);
                 if (generated + cur_m > max_tokens) cur_m = max_tokens - generated + 1;
                 if (cur_m < 2) cur_m = 2;
 
@@ -1827,10 +1829,12 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
 
                 int base_pos = m->state.pos;
                 int base_kv_pos = g_srv.df2.kv_pos;
+                uint64_t umiss0 = m->experts.unique_misses;
                 g_df2_tap_dst = g_srv.df2.tap_buf;
                 g_df2_tap_base = 0;
                 q4_forward_batch(m, vtoks, B, g_srv.logits, 1, NULL, &g_srv.df2.snaps);
                 g_df2_tap_dst = NULL;
+                m->last_round_unique_misses = m->experts.unique_misses - umiss0;
 
                 int n_acc = 0, n_commit = B;
                 int32_t bonus_tok = -1;
@@ -1844,6 +1848,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
                             if (u <= pd) {
                                 n_acc++;
                                 SRV_EMIT_TOKEN(draft_toks[b]);
+                                if (in_think && max_think_tokens > 0 && ++think_tokens >= max_think_tokens) {
+                                    bonus_tok = Q4_TOK_THINK_E; n_commit = b + 1; break;
+                                }
                                 if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
                             } else {
                                 srv_dist_t q1; q1.ids[0] = draft_toks[b]; q1.probs[0] = 1.0f; q1.n = 1;
@@ -1861,6 +1868,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
                             if (tgt == draft_toks[b]) {
                                 n_acc++;
                                 SRV_EMIT_TOKEN(draft_toks[b]);
+                                if (in_think && max_think_tokens > 0 && ++think_tokens >= max_think_tokens) {
+                                    bonus_tok = Q4_TOK_THINK_E; n_commit = b + 1; break;
+                                }
                                 if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
                             } else {
                                 bonus_tok = tgt;
@@ -1884,6 +1894,9 @@ static void handle_chat_sse(int cfd, const char *body, size_t body_len) {
                     g_srv.df2.ema_accept = 0.80f * g_srv.df2.ema_accept + 0.20f * r_acc;
                 }
                 if (!stop_gen && generated < max_tokens && bonus_tok >= 0) {
+                    if (in_think && max_think_tokens > 0 && bonus_tok != Q4_TOK_THINK_E && ++think_tokens >= max_think_tokens) {
+                        bonus_tok = Q4_TOK_THINK_E;
+                    }
                     SRV_EMIT_TOKEN(bonus_tok);
                     tok = bonus_tok;
                 }
@@ -2567,7 +2580,7 @@ static void *client_thread(void *arg) {
             "\"state_id\":\"%s\",\"tok_s\":%.2f,\"dense_ms\":%.2f,\"moe_iow_ms\":%.2f,\"moe_npu_ms\":%.2f,"
             "\"pin_perf_cores\":%s,\"io_threads\":%d,"
             "\"pos\":%d,\"max_seq\":%d,\"cache_hit\":%.1f,\"mem_avail_mb\":%ld,"
-            "\"t1_slots\":%d,\"t2_slots\":%d,\"ram_slots\":%d,\"dflash2_ready\":%s,\"dflash2_verify_m\":%d,\"dflash2_accept_pct\":%.1f,\"exl3_active\":%s,\"kvswap_pages\":%d,\"spec_hit_rate\":%.1f,\"adp\":\"%s\"}",
+            "\"t1_slots\":%d,\"t2_slots\":%d,\"ram_slots\":%d,\"dflash2_ready\":%s,\"dflash2_verify_m\":%d,\"dflash2_accept_pct\":%.1f,\"exl3_active\":%s,\"kvswap_pages\":%d,\"spec_hit_rate\":%.1f,\"cecar\":%s,\"ace\":%s,\"k_eff\":%.2f,\"unique_misses_round\":%llu,\"dense_file\":\"%s\",\"adp\":\"%s\"}",
             loaded ? "true" : "false", loading ? "true" : "false", busy ? "true" : "false",
             is_q4 ? "4bit" : "8bit", mtp_on ? "true" : "false",
             mtp_acc, npu_ready ? "true" : "false", standalone ? "true" : "false",
@@ -2579,7 +2592,13 @@ static void *client_thread(void *arg) {
             (g_pin_perf_cores == 1) ? "true" : "false", g_io_threads,
             pos, g_srv.max_seq, hit_pct, get_mem_avail_mb(),
             t1_slots, t2_slots, ram_slots, df2_ready ? "true" : "false", df2_vm, df2_acc,
-            exl3_active ? "true" : "false", kvswap_pages, spec_hit_rate, adp_str);
+            exl3_active ? "true" : "false", kvswap_pages, spec_hit_rate,
+            (loaded && g_srv.model.routing.cecar_enable) ? "true" : "false",
+            (loaded && g_srv.model.routing.ace_enable) ? "true" : "false",
+            (loaded && g_srv.model.route_toks > 0) ? ((double)g_srv.model.route_k_sum / (double)g_srv.model.route_toks) : 8.0,
+            (unsigned long long)(loaded ? g_srv.model.last_round_unique_misses : 0),
+            loaded ? g_srv.model.dense_name_loaded : g_srv.dense_name,
+            adp_str);
         send_json_resp(cfd, 200, js);
     } else if (strncmp(req, "POST /v1/stop", 13) == 0) {
         atomic_store(&g_srv.abort_gen, 1);

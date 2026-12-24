@@ -686,7 +686,10 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
 
     int32_t recent[64];
     int n_recent = 0;
+    int max_think_tokens = (int)json_get_num(body, "max_thinking_tokens", 0);
+    if (max_think_tokens <= 0 && m->thinking_budget > 0) max_think_tokens = m->thinking_budget;
     int in_think = think;
+    int think_tokens = 0;
     int in_tool_call = 0;
     uint8_t utf_buf[64];
     size_t utf_len = 0;
@@ -810,10 +813,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
             float *draft_logits = (float *)malloc((size_t)Q4_VOCAB * sizeof(float));
             while (!stop_gen && generated < max_tokens && draft_logits) {
                 if (atomic_load(&g_srv.abort_gen) || m->state.pos + Q4_DFLASH2_MAX_M + 2 >= m->state.max_seq) break;
-                int cur_m = 3;
-                if (g_srv.df2.ema_accept >= 0.85f && g_srv.df2.verify_m >= 5) cur_m = 5;
-                else if (g_srv.df2.ema_accept >= 0.78f && g_srv.df2.verify_m >= 4) cur_m = 4;
-                if (cur_m > g_srv.df2.verify_m) cur_m = g_srv.df2.verify_m;
+                int cur_m = q4_evict_choose_m(g_srv.df2.verify_m, g_srv.df2.ema_accept,
+                                              g_srv.df2.last_min_top1_prob,
+                                              (int)m->last_round_unique_misses, &m->routing);
                 if (generated + cur_m > max_tokens) cur_m = max_tokens - generated + 1;
                 if (cur_m < 2) cur_m = 2;
 
@@ -825,10 +827,12 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
 
                 int base_pos = m->state.pos;
                 int base_kv_pos = g_srv.df2.kv_pos;
+                uint64_t umiss0 = m->experts.unique_misses;
                 g_df2_tap_dst = g_srv.df2.tap_buf;
                 g_df2_tap_base = 0;
                 q4_forward_batch(m, vtoks, B, g_srv.logits, 1, NULL, &g_srv.df2.snaps);
                 g_df2_tap_dst = NULL;
+                m->last_round_unique_misses = m->experts.unique_misses - umiss0;
 
                 int n_acc = 0, n_commit = B;
                 int32_t bonus_tok = -1;
@@ -842,6 +846,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
                             if (u <= pd) {
                                 n_acc++;
                                 OAI_EMIT_TOKEN(draft_toks[b]);
+                                if (in_think && max_think_tokens > 0 && ++think_tokens >= max_think_tokens) {
+                                    bonus_tok = Q4_TOK_THINK_E; n_commit = b + 1; break;
+                                }
                                 if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
                             } else {
                                 srv_dist_t q1; q1.ids[0] = draft_toks[b]; q1.probs[0] = 1.0f; q1.n = 1;
@@ -859,6 +866,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
                             if (tgt == draft_toks[b]) {
                                 n_acc++;
                                 OAI_EMIT_TOKEN(draft_toks[b]);
+                                if (in_think && max_think_tokens > 0 && ++think_tokens >= max_think_tokens) {
+                                    bonus_tok = Q4_TOK_THINK_E; n_commit = b + 1; break;
+                                }
                                 if (stop_gen || generated >= max_tokens) { n_commit = b + 1; break; }
                             } else {
                                 bonus_tok = tgt;
@@ -882,6 +892,9 @@ static void handle_oai_chat_completions(int cfd, const char *body, size_t body_l
                     g_srv.df2.ema_accept = 0.80f * g_srv.df2.ema_accept + 0.20f * r_acc;
                 }
                 if (!stop_gen && generated < max_tokens && bonus_tok >= 0) {
+                    if (in_think && max_think_tokens > 0 && bonus_tok != Q4_TOK_THINK_E && ++think_tokens >= max_think_tokens) {
+                        bonus_tok = Q4_TOK_THINK_E;
+                    }
                     OAI_EMIT_TOKEN(bonus_tok);
                     tok = bonus_tok;
                 }

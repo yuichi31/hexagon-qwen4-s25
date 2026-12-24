@@ -268,6 +268,7 @@ typedef struct {
 
     /* Stats */
     float    ema_accept;
+    float    last_min_top1_prob;
     uint64_t rounds;
     uint64_t total_drafts;
     uint64_t total_accepted;
@@ -974,6 +975,19 @@ static int q4_dflash2_draft_block(
             }
         }
     }
+
+    /* EVICT: compute minimum top-1 draft confidence via 16-elem softmax (0 extra GEMV cost) */
+    float min_top1_prob = 1.0f;
+    for (int s = 1; s < B; s++) {
+        const float *cv = slot_cand_vals[s - 1];
+        float mx = cv[0];
+        for (int k = 1; k < Q4_DFLASH2_SEL_TOPK; k++) if (cv[k] > mx) mx = cv[k];
+        float sum_e = 0.0f;
+        for (int k = 0; k < Q4_DFLASH2_SEL_TOPK; k++) sum_e += expf(cv[k] - mx);
+        float p1 = (sum_e > 1e-30f) ? (1.0f / sum_e) : 0.0f;
+        if (p1 < min_top1_prob) min_top1_prob = p1;
+    }
+    df->last_min_top1_prob = min_top1_prob;
 
     int32_t prev_tok = anchor_tok;
     for (int s = 1; s < B; s++) {

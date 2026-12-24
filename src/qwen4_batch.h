@@ -5056,27 +5056,65 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
     uniq_exp_t uexps[Q4_N_EXPERTS];
     int n_uniq = 0;
 
-    for (int b = 0; b < B; b++) {
-        float *lg = logits_all + (size_t)b * Q4_N_EXPERTS;
-        float max_l = lg[0];
-        for (int i = 1; i < Q4_N_EXPERTS; i++) if (lg[i] > max_l) max_l = lg[i];
-        float sum_e = 0.0f;
-        for (int i = 0; i < Q4_N_EXPERTS; i++) { lg[i] = expf(lg[i] - max_l); sum_e += lg[i]; }
-        for (int i = 0; i < Q4_N_EXPERTS; i++) lg[i] /= sum_e;
+    /* Deterministic logical cache residency snapshot for Stack 2 (M4) CECAR/ACE/MoE-Spec */
+    expert_cache_t *ec = &m->experts;
+    const int use_m4_route = q4_routing_active(&m->routing);
+    uint8_t is_res_snap[Q4_N_EXPERTS], freq_snap[Q4_N_EXPERTS];
+    int r_tok_idx[Q4_MAX_BATCH][Q4_TOP_K], r_tok_tau[Q4_MAX_BATCH][Q4_TOP_K], r_tok_k[Q4_MAX_BATCH];
+    float r_tok_w[Q4_MAX_BATCH][Q4_TOP_K], r_nat_s8[Q4_MAX_BATCH];
 
-        const int act_k = g_moe_active_k;
-        const int pick_k = (g_moe_eq4 && act_k < Q4_TOP_K) ? Q4_TOP_K : act_k;
+    if (use_m4_route) {
+        for (int e = 0; e < Q4_N_EXPERTS; e++) {
+            int key = l * Q4_N_EXPERTS + e;
+            is_res_snap[e] = (ec->key_to_slot && ec->key_to_slot[key] >= 0) ? 1u : 0u;
+            freq_snap[e]   = ec->key_freq ? ec->key_freq[key] : 0u;
+        }
+        for (int b = 0; b < B; b++) {
+            const float *raw_lg = logits_all + (size_t)b * Q4_N_EXPERTS;
+            r_nat_s8[b] = 1.0f;
+            q4_route_select_token(l, b, B, g_moe_active_k, raw_lg, is_res_snap, freq_snap,
+                                  &m->ace, &m->routing,
+                                  r_tok_idx[b], r_tok_w[b], &r_tok_k[b], r_tok_tau[b]);
+        }
+        if (m->routing.max_ufs_miss > 0) {
+            int use_eq4 = (m->routing.eq4_enable == 1) || (m->routing.eq4_enable < 0);
+            q4_route_apply_miss_cap(B, is_res_snap, m->routing.max_ufs_miss, use_eq4, r_nat_s8,
+                                    r_tok_idx, r_tok_w, r_tok_k, r_tok_tau);
+        }
+    }
+
+    for (int b = 0; b < B; b++) {
         int top_idx[Q4_TOP_K];
         float top_w[Q4_TOP_K];
-        for (int k = 0; k < pick_k; k++) {
-            int best = -1; float bv = -1.0f;
-            for (int i = 0; i < Q4_N_EXPERTS; i++) if (lg[i] > bv) { bv = lg[i]; best = i; }
-            top_idx[k] = best; top_w[k] = bv; lg[best] = -2.0f;
+        int act_k = g_moe_active_k;
+
+        if (use_m4_route) {
+            act_k = r_tok_k[b];
+            for (int k = 0; k < act_k; k++) {
+                top_idx[k] = r_tok_idx[b][k];
+                top_w[k]   = r_tok_w[b][k];
+            }
+            m->route_toks++;
+            m->route_k_sum += (uint64_t)act_k;
+        } else {
+            float *lg = logits_all + (size_t)b * Q4_N_EXPERTS;
+            float max_l = lg[0];
+            for (int i = 1; i < Q4_N_EXPERTS; i++) if (lg[i] > max_l) max_l = lg[i];
+            float sum_e = 0.0f;
+            for (int i = 0; i < Q4_N_EXPERTS; i++) { lg[i] = expf(lg[i] - max_l); sum_e += lg[i]; }
+            for (int i = 0; i < Q4_N_EXPERTS; i++) lg[i] /= sum_e;
+
+            const int pick_k = (g_moe_eq4 && act_k < Q4_TOP_K) ? Q4_TOP_K : act_k;
+            for (int k = 0; k < pick_k; k++) {
+                int best = -1; float bv = -1.0f;
+                for (int i = 0; i < Q4_N_EXPERTS; i++) if (lg[i] > bv) { bv = lg[i]; best = i; }
+                top_idx[k] = best; top_w[k] = bv; lg[best] = -2.0f;
+            }
+            /* Eq. 4: normalize surviving act_k weights by full top-8 denominator (routed experts only; shared_expert untouched). */
+            float wsum = 0.0f;
+            for (int k = 0; k < pick_k; k++) wsum += top_w[k];
+            for (int k = 0; k < act_k; k++) top_w[k] /= wsum;
         }
-        /* Eq. 4: normalize surviving act_k weights by full top-8 denominator (routed experts only; shared_expert untouched). */
-        float wsum = 0.0f;
-        for (int k = 0; k < pick_k; k++) wsum += top_w[k];
-        for (int k = 0; k < act_k; k++) top_w[k] /= wsum;
 
         if (__builtin_expect(g_router_trace_fp != NULL, 0)) {
             uint8_t rec[Q4_TOP_K];
@@ -5107,7 +5145,6 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
 
     /* 2. Tier-1 (rpcmem) + Tier-2 (Elastic Host-RAM) Resolution with 2-Hit W-TinyLFU,
      *    F2a-2: x_proxy Spec-Hit Matching, Ascending LBA Sort, Tier-1->2 Victim Demotion & Hot Tier-2->1 Promotion! */
-    expert_cache_t *ec = &m->experts;
     ec->clock++;
     uint8_t *pinned = (ec->n_slots > 0) ? (uint8_t *)calloc((size_t)ec->n_slots, 1) : NULL;
     int miss_indices[Q4_N_EXPERTS];
@@ -5167,6 +5204,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
             rem_indices[n_rem_miss++] = u;
         }
     }
+    ec->unique_misses += (uint64_t)n_rem_miss;
     /* Sort remaining misses ascending by exp_id (sequential UFS 4.0 LBA reads!) */
     for (int i = 1; i < n_rem_miss; i++) {
         int ku = rem_indices[i], ke = uexps[ku].exp_id, j = i - 1;

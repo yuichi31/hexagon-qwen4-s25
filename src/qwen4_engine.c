@@ -1345,6 +1345,7 @@ typedef struct {
     uint64_t clock;
     uint64_t hits;
     uint64_t misses;
+    uint64_t unique_misses; /* unique cold UFS misses (for EVICT / M4 telemetry) */
     double io_time_s;
     /* 8-slot miss staging buffer */
     uint8_t *miss_buf;
@@ -2616,6 +2617,7 @@ static void q4_state_destroy(q4_state_t *st) {
 
 #include "qwen4_loop.h"
 #include "qwen4_csv_decode.h"
+#include "qwen4_routing.h"
 
 typedef struct {
     dense_file_t dense;
@@ -2654,6 +2656,14 @@ typedef struct {
     uint64_t csv_verify_mismatches;
     double csv_time_s;
     float csv_max_diff;
+    /* Stack 2 (M4/M5): CECAR/ACE/MoE-Spec/EVICT routing + dense overlay + thinking budget */
+    q4_routing_cfg_t routing;
+    q4_ace_table_t ace;
+    uint64_t route_toks;
+    uint64_t route_k_sum;
+    uint64_t last_round_unique_misses;
+    char dense_name_loaded[128];
+    int thinking_budget;
 #ifdef Q4_HAS_HEXAGON_NPU
     npu_ctx_t npu;
 #endif
@@ -2996,6 +3006,8 @@ static void hc_collapse(q4_model_t *m, const hc_weights_t *hc, const float *H,
 static int q4_model_load(q4_model_t *m, const char *dir, const char *dense_name, int nthreads, int cache_mb, int max_seq,
                          int use_npu, int npu_moe_only) {
     memset(m, 0, sizeof(*m));
+    q4_routing_cfg_init(&m->routing);
+    snprintf(m->dense_name_loaded, sizeof(m->dense_name_loaded), "%s", dense_name ? dense_name : "");
     m->npu_hc = 1;       /* Verified winner on Hexagon v79: faster + cooler CPU */
     m->npu_gemm_out = 1; /* Single-read Hexagon v79 Q4_OP_Q4_GEMM for B=2..4 la_out/fa_o */
     char path[512];
@@ -5314,6 +5326,11 @@ int main(int argc, char **argv) {
     int verify_m = 3;
     int df2_tap_mode = 0;
     const char *parity_dump_path = NULL;
+    q4_routing_cfg_t cli_routing;
+    q4_routing_cfg_init(&cli_routing);
+    const char *ace_path = NULL;
+    int cli_thinking_budget = 0;
+    const char *dense_overlay_name = NULL;
     int npu_hc = 1;
     int npu_gemm_out = 1;
     float mtp_margin = 0.40f;
@@ -5394,7 +5411,23 @@ int main(int argc, char **argv) {
             if (g_moe_active_k < 1) g_moe_active_k = 1;
             if (g_moe_active_k > Q4_TOP_K) g_moe_active_k = Q4_TOP_K;
         }
-        else if (strcmp(argv[i], "--eq4") == 0) g_moe_eq4 = 1;
+        else if (strcmp(argv[i], "--eq4") == 0) { g_moe_eq4 = 1; cli_routing.eq4_enable = 1; }
+        else if (strcmp(argv[i], "--no-eq4") == 0) { g_moe_eq4 = 0; cli_routing.eq4_enable = 0; }
+        else if (strcmp(argv[i], "--cecar") == 0) cli_routing.cecar_enable = 1;
+        else if (strcmp(argv[i], "--no-cecar") == 0) cli_routing.cecar_enable = 0;
+        else if (strcmp(argv[i], "--cecar-tau") == 0 && i + 1 < argc) cli_routing.cecar_tau = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--cecar-m") == 0 && i + 1 < argc) cli_routing.cecar_m = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--cecar-alpha") == 0 && i + 1 < argc) cli_routing.cecar_alpha = (float)atof(argv[++i]);
+        else if (strcmp(argv[i], "--ace") == 0 && i + 1 < argc) { cli_routing.ace_enable = 1; ace_path = argv[++i]; }
+        else if (strcmp(argv[i], "--ace-thresh") == 0 && i + 1 < argc) cli_routing.ace_thresh = (float)atof(argv[++i]);
+        else if (strcmp(argv[i], "--ace-min-k") == 0 && i + 1 < argc) cli_routing.ace_min_k = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--spec-tail-ram-only") == 0) cli_routing.spec_tail_ram_only = 1;
+        else if (strcmp(argv[i], "--max-ufs-miss") == 0 && i + 1 < argc) cli_routing.max_ufs_miss = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--evict") == 0) cli_routing.evict_enable = 1;
+        else if (strcmp(argv[i], "--evict-prob") == 0 && i + 1 < argc) cli_routing.evict_prob_thresh = (float)atof(argv[++i]);
+        else if (strcmp(argv[i], "--evict-miss") == 0 && i + 1 < argc) cli_routing.evict_miss_thresh = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--dense-overlay") == 0 && i + 1 < argc) dense_overlay_name = argv[++i];
+        else if (strcmp(argv[i], "--thinking-budget") == 0 && i + 1 < argc) cli_thinking_budget = atoi(argv[++i]);
         else if (strcmp(argv[i], "--router-trace") == 0 && i + 1 < argc) {
             if (g_router_trace_fp) fclose(g_router_trace_fp);
             g_router_trace_fp = fopen(argv[++i], "wb");
@@ -5548,7 +5581,8 @@ int main(int argc, char **argv) {
     if (prefill_bench > 0 && max_seq < prefill_bench + n_gen + 64) max_seq = prefill_bench + n_gen + 64;
     if (needle_bench > 0  && max_seq < needle_bench  + n_gen + 64) max_seq = needle_bench  + n_gen + 64;
     if (max_seq > Q4_KV_PAGE_TOKENS * Q4_KV_MAX_PAGES) max_seq = Q4_KV_PAGE_TOKENS * Q4_KV_MAX_PAGES;
-    if (q4_model_load(&m, dir, dense_name, nthreads, cache_mb, max_seq, use_npu, npu_moe_only) != 0) return 1;
+    if (q4_model_load(&m, dir, (dense_overlay_name && dense_overlay_name[0]) ? dense_overlay_name : dense_name,
+                      nthreads, cache_mb, max_seq, use_npu, npu_moe_only) != 0) return 1;
     m.t2_mem_floor_mb = 750;
     m.kvswap_test_pages = kvswap_test_pages;
     m.npu_hc = npu_hc;
@@ -5706,6 +5740,29 @@ int main(int argc, char **argv) {
         char hpath[512];
         snprintf(hpath, sizeof(hpath), "%s/qwen4_hot_experts.bin", dir);
         ec_prewarm_tier1_path(&m.experts, &m.pool, hpath, 100);
+    }
+    m.routing = cli_routing;
+    m.thinking_budget = cli_thinking_budget;
+    if (cli_routing.ace_enable) {
+        char apath[512];
+        if (ace_path && ace_path[0]) snprintf(apath, sizeof(apath), "%s", ace_path);
+        else snprintf(apath, sizeof(apath), "%s/qwen4_ace.bin", dir);
+        if (q4_ace_load(&m.ace, apath) == 0) {
+            fprintf(stderr, "[ACE] Loaded %s (flags=0x%x, thresh=%.3f, min_k=%d)\n",
+                    apath, m.ace.flags, m.routing.ace_thresh, m.routing.ace_min_k);
+        } else {
+            fprintf(stderr, "WARN: ACE table not found at %s (using uniform 1.0 proxy)\n", apath);
+        }
+    }
+    if (m.routing.cecar_enable || m.routing.ace_enable || m.routing.spec_tail_ram_only ||
+        m.routing.max_ufs_miss > 0 || m.routing.evict_enable) {
+        fprintf(stderr, "[M4-ROUTE] cecar=%d(tau=%d,m=%d,a=%.2f) ace=%d eq4=%d tail_ram=%d max_miss=%d evict=%d\n",
+                m.routing.cecar_enable, m.routing.cecar_tau, m.routing.cecar_m, m.routing.cecar_alpha,
+                m.routing.ace_enable, m.routing.eq4_enable, m.routing.spec_tail_ram_only,
+                m.routing.max_ufs_miss, m.routing.evict_enable);
+    }
+    if (dense_overlay_name && dense_overlay_name[0]) {
+        fprintf(stderr, "[SWIFT-OVERLAY] Active dense overlay: %s\n", dense_overlay_name);
     }
 
     int logits_batch = 1;
