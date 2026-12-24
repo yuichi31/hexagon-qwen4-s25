@@ -49,6 +49,7 @@ extern uint32_t compute_resource_acquire(void *attr, uint32_t timeout_us) __attr
 extern int compute_resource_attr_get_vtcm_ptr_v2(void *attr, void **ptr, uint32_t *size) __attribute__((weak));
 extern int compute_resource_release(uint32_t ctx_id) __attribute__((weak));
 extern int q4_hmx_init(uint32_t vtcm_rctx, void *vtcm_base, uint32_t vtcm_sz, uint32_t scratch_used_bytes) __attribute__((weak));
+extern int q4_hmx_is_enabled(void) __attribute__((weak));
 extern void q4_hmx_shutdown(void) __attribute__((weak));
 extern int q4_hmx_q4_gemm_large(int B, int M, int K, const float *X, const uint8_t *W, const uint16_t *S, const uint16_t *Bptr, float *Y) __attribute__((weak));
 extern int qurt_thread_create(unsigned int *tid, qurt_thread_attr_t *attr, void (*entry)(void *), void *arg) __attribute__((weak));
@@ -5622,7 +5623,7 @@ static int do_init(uint32_t sc, remote_arg *pra) {
         compute_resource_attr_init(attr);
         uint32_t rctx = 0;
         int got_hmx_attr = 0;
-        if (compute_resource_attr_set_hmx_param) {
+        if (compute_resource_attr_set_hmx_param && q4_hmx_is_enabled && q4_hmx_is_enabled()) {
             compute_resource_attr_set_vtcm_param_v2(attr, 8u * 1024u * 1024u, 2u * 1024u * 1024u, 1);
             compute_resource_attr_set_hmx_param(attr, 1);
             rctx = compute_resource_acquire(attr, 500000u);

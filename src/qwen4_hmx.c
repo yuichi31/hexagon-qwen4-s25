@@ -22,6 +22,10 @@ static uint32_t g_hmx_vtcm_sz = 0u;
 static int      g_hmx_ready = 0;
 static int      g_hmx_gemm_enabled = 0; /* Keep off until Q4->FP16 dequant is HVX-vectorized (scalar was 32s @ M=39) */
 
+int q4_hmx_is_enabled(void) {
+    return g_hmx_gemm_enabled;
+}
+
 static inline float q4_hmx_bf16_to_f32(uint16_t b) {
     uint32_t u = (uint32_t)b << 16;
     float f;
@@ -34,6 +38,16 @@ int q4_hmx_init(uint32_t vtcm_rctx, void *vtcm_base, uint32_t vtcm_sz, uint32_t 
     if (!vtcm_rctx || !vtcm_base) return -1;
     uint32_t start_off = (scratch_used_bytes + 4095u) & ~4095u;
     if (vtcm_sz <= start_off || (vtcm_sz - start_off) < (512u * 1024u)) return -2;
+
+    g_hmx_ctx     = vtcm_rctx;
+    g_hmx_vtcm    = (uint8_t *)vtcm_base + start_off;
+    g_hmx_vtcm_sz = vtcm_sz - start_off;
+
+    /* Bug A fix: do NOT power on HMX rail unless g_hmx_gemm_enabled != 0 */
+    if (!g_hmx_gemm_enabled) {
+        g_hmx_ready = 0;
+        return 0;
+    }
 
     int pwr_state = 0;
     HAP_power_request_t pr;

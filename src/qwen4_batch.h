@@ -5495,11 +5495,18 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
         static int s_npu_moe_pairs = -1;
         if (s_npu_moe_pairs < 0) {
             const char *ev = getenv("Q4_NPU_MOE_PAIRS");
-            s_npu_moe_pairs = ev ? atoi(ev) : 24;
+            s_npu_moe_pairs = ev ? atoi(ev) : 14;
             if (s_npu_moe_pairs < 0) s_npu_moe_pairs = 0;
             if (s_npu_moe_pairs > Q4_MOE_BATCH_MAX_PAIRS) s_npu_moe_pairs = Q4_MOE_BATCH_MAX_PAIRS;
         }
-        const int npu_pair_cap = (B >= 3) ? s_npu_moe_pairs : Q4_MOE_BATCH_MAX_PAIRS;
+        int npu_pair_cap = Q4_MOE_BATCH_MAX_PAIRS;
+        if (B >= 3) {
+            npu_pair_cap = s_npu_moe_pairs;
+        } else if (B == 2) {
+            int c2 = (s_npu_moe_pairs * 2 + 1) / 3;
+            if (c2 < 6) c2 = 6;
+            npu_pair_cap = c2;
+        }
 
         for (int u = 0; u < n_uniq; u++) {
             if (uexps[u].is_miss) continue;

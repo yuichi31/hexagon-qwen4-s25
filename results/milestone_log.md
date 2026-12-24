@@ -212,6 +212,27 @@ Built and host-verified while `R5CY204B9GB` is disconnected. One clean git branc
 
 *\*`c13` emitted functionally identical `(4096 - 1)` instead of literal `4095`.*
 
+---
+
+## Bug A Fix, `qwen4_batch.h` Overlap Audit & Revert to Base Dense (`qwen4_dense_q4.bin`)
+
+- **Overlap Audit (`src/qwen4_batch.h`):**
+  - `npu_run_moe_batch_submit_ex` (`qwen4_engine.c:2875`), `io_pool_start_raw` (`qwen4_batch.h:5590`), and `cpu_pool_run(f1a_cpu_moe_worker)` (`qwen4_batch.h:5705`) **DO** overlap asynchronously.
+  - `moe_iow + moe_t2c == tw_dt + spec_wait_s` (partition of CPU+IO wall time), and `moe_npu` (`p_moe_npu_s`, `qwen4_batch.h:5737–5740`) measures **only exposed tail wait** in `npu_run_moe_batch_finish()` (`max(0, T_npu - (t2c + iow))`).
+- **Fixes Applied:**
+  - `src/qwen4_batch.h:5498–5509`: Lowered `Q4_NPU_MOE_PAIRS` default `24 → 14` (sweep minimized `moe_npu + t2c + iow = 56.3 ms`) and added proportional `B == 2` cap (`(s_npu_moe_pairs * 2 + 1) / 3 = 9` pairs instead of jumping to uncapped `54` on `EVICT` contraction).
+  - `src/qwen4_hmx.c` + `src/qwen4_skel.c`: Exported `q4_hmx_is_enabled()`, skipped `HAP_power_set(HAP_power_set_HMX, 1)` and `single_page=1` / `set_hmx_param` when `g_hmx_gemm_enabled == 0`. `HVX_VMEM_R29 = 90 <= 91`.
+  - Reverted `--dense-overlay` (back to base `qwen4_dense_q4.bin` + `qwen4_experts_q3.bin`, no `Q2_g32`).
+- **Fast Verification (skipped 10-min soak per user request):**
+  - **Tool-Call JSON (`t01`–`t10`, base dense):** **`10/10` (`100%`, `0` mismatches)** — up from `8/10`.
+  - **CLI `c01` (`M=3`, `PAIRS=14`):** `9.53 tok/s`, **`moe_npu = 3.0 ms/tok`** (down from `10.5 ms`, `-71.4%`), `dense = 24.4 ms`, `t2c = 21.9 ms`, `iow = 28.2 ms`, `accept = 79.5%`.
+  - **CLI `turn 1 #3` (`M=2`, `PAIRS=9`):** **`7.71 tok/s`** (`+21.2%` vs `6.36`), **`moe_npu = 8.8 ms/tok`** (down from `32.4 ms`, `-72.8%`).
+  - **`HEXA-SRV` live `EVICT` (base dense, `--usable -M4`):**
+    - `c01`: **`8.70 tok/s`**, `dense = 32.56 ms`, **`moe_npu = 2.04 ms`**, `moe_iow = 12.82 ms`, `hit = 93.7%`, `df2 = 76.7%`, `avail = 1,209 MB`.
+    - `turn 1 #1`: **`6.29 tok/s`**, `dense = 48.30 ms`, **`moe_npu = 4.01 ms`** (vs M5 `66.25 ms`, **`-94%`**!), `moe_iow = 16.23 ms`, `hit = 91.9%`, `avail = 1,238 MB`.
+    - `turn 1 #2`: **`6.52 tok/s`** (`+47.8%` vs M5 `4.41 tok/s`), `dense = 46.79 ms`, **`moe_npu = 6.93 ms`**, `moe_iow = 10.62 ms`, `hit = 91.8%`, `avail = 1,231 MB`.
+
+
 
 
 
