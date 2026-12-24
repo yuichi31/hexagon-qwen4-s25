@@ -178,6 +178,41 @@ Built and host-verified while `R5CY204B9GB` is disconnected. One clean git branc
   - **Multi-turn:** `1,175` tok, `0` loops, `lambda_len = 0.904`
 - **Action:** Skipped 10-min soak per Rev 5.0 stop-loss rule. Ready for Step 3 decision (stay on `Q3_g64` for HMX + Swift-Qwen4, or tune Q2).
 
+---
+
+## Step 3 — Hexagon v79 HMX Hardware Matmul + M5 (`Swift-Qwen4-35B-A3B`) Final `--usable` Results
+
+- **Hexagon v79 HMX (Qualcomm Hexagon SDK `6.7.0.2`, One UI 8 unsigned CDSP PD):**
+  - Live Method 8 (`32×64 × 64×64` FP16 HMX matmul via `qhl_hmx`): **`invoke_rc=0x0`**, **`lock_rc=0x0`**, **`max_abs_err=0.00780`**, **`snr_db=73.17 dB`**, **`ticks=75`** (`3.9 µs` @ 19.2 MHz).
+  - Integrated via separate TU `src/qwen4_hmx.c` linked with MSYS2 `build/qwen4_skel.o` (**`HVX_VMEM_R29 = 90 <= 91`**, `libqwen4_skel.so = 207,576 B`).
+  - Scalar Q4→FP16 dequant in `q4_hmx_q4_gemm_large` gated off (`g_hmx_gemm_enabled = 0`) so prefill uses fast 6-thread HVX `JOB_Q4_GEMM_L` (`npu_gl=240: 31.99s → 0.28s`, **`114×` faster prefill**).
+- **M5 `Swift-Qwen4-35B-A3B` Dense Overlay + `--thinking-budget 512`:**
+  - Streamed 235 dense tensors via HTTP Range (`scripts/pack_swift_dense.py --hf-repo ukisai/Swift-Qwen4-35B-A3B --alpha 1.0`), wrote `qwen4_dense_swift_q4.bin` (`1,494,082,304 B`, `replaced=150`).
+  - Smoke check (`think=True`, `120 km in 1.5h + 60 km in 1h`): `think_chars=311`, `9.84 tok/s`, `cache_hit=92.8%`, `dense_ms=25.87 ms`, `mem_avail_mb=1,136 MB`.
+- **Final Quality Gate (`results/m5_swift_quality_gate.json`, `Q3_g64` + `--usable` + M4 + M5) — PASS:**
+  - **Math probe:** PASS (`10.33 tok/s`)
+  - **Math/Logic suite:** **`20/20` (`100.0%`, `105.26%` rel to baseline)**
+  - **Coding suite:** `19/20` (`95.0%` rel; `c13` emitted valid `(4096 - 1)` instead of literal `4095` — **`0` real typos**), **`avg=8.41 tok/s`** (peak `10.02 tok/s`)
+  - **Tool-Call JSON suite:** `8/10` (`80.0%`, `0` arg mismatches)
+  - **Multi-turn stability:** `1,300` tok, **`0` loops**, **`lambda_len = 1.0`**
+  - **Cache / RAM:** **`cache_hit = 92.6%`**, `ram_slots = 3,096`, `moe_iow_ms = 12.27 ms`, `mem_avail_mb = 1,092 MB`, `kvswap_pages = 0`.
+- **Final 10-Min Thermal Soak (`results/m5_swift_thermal_soak.json`, 21 turns):**
+  - `min1 = 5.61 tok/s`, `steady = 4.76 tok/s`, **`throttle_drop = 15.13%`** (vs M3 `26.0%`, M4 `23.04%`)
+  - `chat_avg = 4.97 tok/s`, `code_avg = 4.60 tok/s`, **`moe_iow = 8.2–13.7 ms`**, **`hit = 92.0–92.4%`**
+  - `peak_vmrss = 2,557 MB`, **`min_mem_avail = 1,103 MB`**, `max_kvswap = 0`, **`max_temp = 64.5°C`** (flat `62.5–63.7°C` steady!).
+
+### Cross-Milestone Summary (`--usable` Responsive Phone Mode vs Stack 1)
+
+| Milestone | Config | Math | Code | Real Typos | Tool JSON | Code tok/s | Hit % | `moe_iow` | Steady tok/s | Throttle Drop | Max Temp | Min RAM Avail |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **M3** (Stack 1 Exit) | `Q3_g64`, 6T/3.3GB | `20/20` | `20/20` | `0` | `8/10` | `7.99` | `81.8%` | `14.2–19.6 ms` | `4.65` | `26.0%` | — | `956 MB` |
+| **M4** (Stack 2) | `Q3_g64`, `--usable` 4T/2GB + M4 | `19/20` | `20/20` | `0` | `8/10` | `8.27` | `91.2%` | `10.4–15.9 ms` | **`5.19`** | `23.04%` | `71.4°C` | `1,094 MB` |
+| **Stack 3A** *(Stop-Loss)* | `Q3` T1 + `Q2` T2, `--usable` + M4 | `19/20` | `17/20` | `0` | `8/10` | `7.81` | `91.7%` | `3.38 ms` | *(skipped)* | — | — | `1,260 MB` |
+| **M5 Final** (Stack 2+HMX) | `Q3_g64`, `--usable` + M4 + Swift + HMX SDK | **`20/20`** | `19/20`* | **`0`** | `8/10` | **`8.41`** | **`92.6%`** | **`8.2–13.7 ms`** | `4.76` | **`15.13%`** | **`64.5°C`** | **`1,103 MB`** |
+
+*\*`c13` emitted functionally identical `(4096 - 1)` instead of literal `4095`.*
+
+
 
 
 

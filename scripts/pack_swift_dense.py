@@ -16,6 +16,7 @@ import json
 import os
 import struct
 import tempfile
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -249,10 +250,79 @@ def run_self_test() -> int:
     return 0
 
 
+def normalize_hf_key(name: str) -> str:
+    if name.startswith("model.language_model."):
+        return "language_model.model." + name[len("model.language_model."):]
+    return name
+
+
+def http_range_read(url: str, start: int, end: int, retries: int = 4) -> bytes:
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={"Range": f"bytes={start}-{end}", "User-Agent": "qwen4-s25-swift-packer/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = resp.read()
+                if len(data) != (end - start + 1):
+                    raise IOError(f"Short range read: got {len(data)}, expected {end - start + 1}")
+                return data
+        except Exception as exc:
+            last_exc = exc
+            if attempt + 1 == retries:
+                raise
+    assert last_exc is not None
+    raise last_exc
+
+
+def fetch_hf_dense_overrides(repo: str) -> dict[str, np.ndarray]:
+    base_url = f"https://huggingface.co/{repo}/resolve/main"
+    print(f"[SWIFT] Fetching index: {base_url}/model.safetensors.index.json")
+    idx_req = urllib.request.Request(f"{base_url}/model.safetensors.index.json", headers={"User-Agent": "qwen4-s25-swift-packer/1.0"})
+    with urllib.request.urlopen(idx_req, timeout=30) as resp:
+        idx = json.loads(resp.read().decode("utf-8"))
+    wm: dict[str, str] = idx["weight_map"]
+    want_shards = sorted({shard for k, shard in wm.items() if is_dense_overlay_prefix(k)})
+    print(f"[SWIFT] Found {len(want_shards)} dense shards in {repo}: {want_shards}")
+
+    overrides: dict[str, np.ndarray] = {}
+    for shard in want_shards:
+        url = f"{base_url}/{shard}"
+        hdr_sz_raw = http_range_read(url, 0, 7)
+        hdr_sz = struct.unpack("<Q", hdr_sz_raw)[0]
+        hdr_json = http_range_read(url, 8, 8 + hdr_sz - 1)
+        meta = json.loads(hdr_json.decode("utf-8"))
+        data_base = 8 + hdr_sz
+        shard_keys = [k for k in meta.keys() if k != "__metadata__" and is_dense_overlay_prefix(k)]
+        print(f"[SWIFT] Streaming {len(shard_keys)} tensors from {shard} (hdr={hdr_sz} B)...")
+        for k in shard_keys:
+            info = meta[k]
+            dtype = info["dtype"]
+            shape = tuple(info["shape"])
+            rel_s, rel_e = info["data_offsets"]
+            if rel_e <= rel_s:
+                continue
+            raw = http_range_read(url, data_base + rel_s, data_base + rel_e - 1)
+            if dtype == "BF16":
+                arr = bf16_u16_to_f32(np.frombuffer(raw, dtype="<u2")).reshape(shape)
+            elif dtype == "F32":
+                arr = np.frombuffer(raw, dtype="<f4").reshape(shape)
+            elif dtype == "F16":
+                arr = np.frombuffer(raw, dtype="<f2").astype(np.float32).reshape(shape)
+            else:
+                raise ValueError(f"Unsupported dtype {dtype} for {k}")
+            overrides[normalize_hf_key(k)] = arr
+        print(f"[SWIFT] Total collected so far: {len(overrides)} tensors")
+    return overrides
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Pack Swift-Qwen4 dense-only Q4DENSE1 overlay")
     ap.add_argument("--base-dense", type=Path, help="Base qwen4_dense_q4.bin")
     ap.add_argument("--swift-dir", type=Path, help="Local directory containing Swift safetensors")
+    ap.add_argument("--hf-repo", type=str, default="", help="Hugging Face repo to stream dense tensors via HTTP Range (e.g. ukisai/Swift-Qwen4-35B-A3B)")
     ap.add_argument("--out", type=Path, default=Path("packed/qwen4_dense_swift_q4.bin"))
     ap.add_argument("--alpha", type=float, default=1.0, help="Delta interpolation weight (max 1.15)")
     ap.add_argument("--self-test", action="store_true")
@@ -264,21 +334,24 @@ def main() -> int:
         ap.error(f"--alpha must be in [0.0, {MAX_ALPHA}] (Rev 5.0 hard guardrail)")
     if not args.base_dense or not args.base_dense.exists():
         ap.error("--base-dense required (or use --self-test)")
-    if not args.swift_dir or not args.swift_dir.exists():
-        ap.error("--swift-dir required containing safetensors shards (download ukisai/Swift-Qwen4-35B-A3B first)")
 
-    try:
-        from safetensors import safe_open
-    except ImportError as exc:
-        raise SystemExit("Install safetensors to pack real shards: pip install safetensors") from exc
+    if args.hf_repo:
+        overrides = fetch_hf_dense_overrides(args.hf_repo)
+    elif args.swift_dir and args.swift_dir.exists():
+        try:
+            from safetensors import safe_open
+        except ImportError as exc:
+            raise SystemExit("Install safetensors to pack real shards: pip install safetensors") from exc
+        overrides = {}
+        for st_path in sorted(args.swift_dir.glob("*.safetensors")):
+            with safe_open(str(st_path), framework="numpy") as f:
+                for k in f.keys():
+                    if is_dense_overlay_prefix(k):
+                        overrides[normalize_hf_key(k)] = f.get_tensor(k)
+        print(f"[SWIFT] Collected {len(overrides)} dense overlay tensors from {args.swift_dir}")
+    else:
+        ap.error("Provide either --hf-repo or --swift-dir")
 
-    overrides: dict[str, np.ndarray] = {}
-    for st_path in sorted(args.swift_dir.glob("*.safetensors")):
-        with safe_open(str(st_path), framework="numpy") as f:
-            for k in f.keys():
-                if is_dense_overlay_prefix(k):
-                    overrides[k] = f.get_tensor(k)
-    print(f"[SWIFT] Collected {len(overrides)} dense overlay tensors from {args.swift_dir}")
     n_rep = stream_pack_overlay(args.base_dense, overrides, args.out, alpha=args.alpha)
     print(f"[SWIFT] Wrote {args.out} ({os.path.getsize(args.out)} bytes, replaced={n_rep}, alpha={args.alpha:.2f})")
     return 0

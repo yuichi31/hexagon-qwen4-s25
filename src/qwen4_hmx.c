@@ -20,6 +20,7 @@ static uint32_t g_hmx_ctx = 0u;
 static uint8_t *g_hmx_vtcm = 0;
 static uint32_t g_hmx_vtcm_sz = 0u;
 static int      g_hmx_ready = 0;
+static int      g_hmx_gemm_enabled = 0; /* Keep off until Q4->FP16 dequant is HVX-vectorized (scalar was 32s @ M=39) */
 
 static inline float q4_hmx_bf16_to_f32(uint16_t b) {
     uint32_t u = (uint32_t)b << 16;
@@ -83,7 +84,7 @@ int q4_hmx_q4_gemm_large(int B, int M, int K,
                          const uint16_t *Bptr,
                          float *Y) {
 #ifdef Q4_HAS_HMX
-    if (!g_hmx_ready || !g_hmx_vtcm || !X || !W || !S || !Bptr || !Y) return -1;
+    if (!g_hmx_gemm_enabled || !g_hmx_ready || !g_hmx_vtcm || !X || !W || !S || !Bptr || !Y) return -1;
     if (B < 16 || B > 64 || (M & 63) != 0 || (K & 63) != 0 || K < 256 || K > 8192) return -1;
 
     const int K_blk = (K <= 1024) ? K : 1024;
