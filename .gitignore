@@ -31,3 +31,11 @@ logs/
 *.log
 __pycache__/
 *.pyc
+
+# Android / Gradle (Compose app)
+.gradle/
+local.properties
+.idea/
+*.iml
+.kotlin/
+android/app/src/main/jniLibs/

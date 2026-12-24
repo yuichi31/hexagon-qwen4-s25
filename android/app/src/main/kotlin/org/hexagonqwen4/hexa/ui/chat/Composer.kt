@@ -1,0 +1,291 @@
+package org.hexagonqwen4.hexa.ui.chat
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import org.hexagonqwen4.hexa.chat.Attachment
+import org.hexagonqwen4.hexa.data.LaptopPolicy
+import org.hexagonqwen4.hexa.data.Reasoning
+import org.hexagonqwen4.hexa.ui.common.HexaIconButton
+import org.hexagonqwen4.hexa.ui.common.Segmented
+import org.hexagonqwen4.hexa.ui.theme.Hexa
+import org.hexagonqwen4.hexa.ui.theme.HexaType
+
+@Composable
+fun Composer(
+    input: TextFieldState,
+    generating: Boolean,
+    attachment: Attachment?,
+    attachmentLoading: Boolean,
+    reasoning: Reasoning,
+    onReasoning: (Reasoning) -> Unit,
+    laptopBusy: Boolean,
+    laptopPolicy: LaptopPolicy,
+    onLaptopPolicy: (LaptopPolicy) -> Unit,
+    placeholder: String,
+    onAttach: () -> Unit,
+    onClearAttachment: () -> Unit,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    focusRequester: FocusRequester,
+    modifier: Modifier = Modifier,
+) {
+    val c = Hexa.colors
+    val hasText by remember(input) { derivedStateOf { input.text.isNotBlank() } }
+    val canSend = !generating && (hasText || attachment != null) && !attachmentLoading
+
+    Column(modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp, top = 4.dp)) {
+        AnimatedVisibility(laptopBusy && !generating) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 6.dp, end = 2.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(c.stateLaptop))
+                Spacer(Modifier.width(8.dp))
+                Text("Laptop is using the model", style = HexaType.caption, color = c.inkMuted, modifier = Modifier.weight(1f))
+                Segmented(
+                    options = LaptopPolicy.entries.toList(),
+                    selected = laptopPolicy,
+                    label = { it.label },
+                    onSelect = onLaptopPolicy,
+                    modifier = Modifier.width(184.dp),
+                )
+            }
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(28.dp))
+                .background(c.surface)
+                .border(1.dp, c.line, RoundedCornerShape(28.dp))
+        ) {
+            if (attachment != null || attachmentLoading) {
+                AttachmentChip(attachment, attachmentLoading, onClearAttachment)
+            }
+            BasicTextField(
+                state = input,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)
+                    .focusRequester(focusRequester)
+                    .onPreviewKeyEvent { e ->
+                        if (e.type == KeyEventType.KeyDown && e.key == Key.Enter && e.isCtrlPressed) {
+                            if (canSend) onSend(); true
+                        } else false
+                    }
+                    .semantics { contentDescription = "Message" },
+                textStyle = HexaType.body.copy(color = c.ink),
+                cursorBrush = SolidColor(c.ink),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                lineLimits = TextFieldLineLimits.MultiLine(minHeightInLines = 1, maxHeightInLines = 7),
+                decorator = { inner ->
+                    Box {
+                        if (input.text.isEmpty()) Text(placeholder, style = HexaType.body, color = c.inkFaint, maxLines = 1)
+                        inner()
+                    }
+                },
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HexaIconButton(Icons.Outlined.Add, "Attach an image or document", onAttach, enabled = !generating, tint = c.ink)
+                ReasoningChip(reasoning, onReasoning)
+                Spacer(Modifier.weight(1f))
+                SendStopButton(generating = generating, canSend = canSend, onSend = onSend, onStop = onStop)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentChip(att: Attachment?, loading: Boolean, onClear: () -> Unit) {
+    val c = Hexa.colors
+    Row(
+        Modifier
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.raised)
+            .padding(start = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            loading -> {
+                CircularProgressIndicator(Modifier.size(20.dp), color = c.inkMuted, strokeWidth = 2.dp, trackColor = c.line)
+                Spacer(Modifier.width(10.dp))
+                Text("Preparing attachment…", style = HexaType.small, color = c.inkMuted, modifier = Modifier.padding(vertical = 14.dp))
+                Spacer(Modifier.width(12.dp))
+            }
+            att is Attachment.Image -> {
+                val preview = att.img.preview
+                if (preview != null) {
+                    Image(
+                        preview.asImageBitmap(), null, contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.widthIn220()) {
+                    Text(att.name, style = HexaType.small, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${att.img.width} × ${att.img.height}", style = HexaType.caption, color = c.inkMuted)
+                }
+                HexaIconButton(Icons.Outlined.Close, "Remove attachment", onClear, tint = c.inkMuted, iconSize = 20.dp)
+            }
+            att is Attachment.Doc -> {
+                Icon(Icons.Outlined.Description, null, tint = c.inkMuted, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.widthIn220()) {
+                    Text(att.name, style = HexaType.small, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sizeLabel(att.bytes), style = HexaType.caption, color = c.inkMuted)
+                }
+                HexaIconButton(Icons.Outlined.Close, "Remove attachment", onClear, tint = c.inkMuted, iconSize = 20.dp)
+            }
+        }
+    }
+}
+
+private fun Modifier.widthIn220() = this.padding(vertical = 8.dp).widthIn(max = 220.dp)
+
+private fun sizeLabel(bytes: Int) = if (bytes >= 1024) "${maxOf(1, bytes / 1024)} KB" else "$bytes B"
+
+@Composable
+private fun ReasoningChip(value: Reasoning, onChange: (Reasoning) -> Unit) {
+    val c = Hexa.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .heightIn(min = 40.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (value.think) c.raised else androidx.compose.ui.graphics.Color.Transparent)
+                .border(1.dp, c.line, RoundedCornerShape(20.dp))
+                .clickable(role = Role.Button, onClickLabel = "Change thinking") { open = true }
+                .padding(start = 10.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Lightbulb, null, tint = if (value.think) c.ink else c.inkMuted, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+                when (value) { Reasoning.Off -> "Thinking off"; Reasoning.Low -> "Think briefly"; Reasoning.High -> "Think deeply" },
+                style = HexaType.label, color = if (value.think) c.ink else c.inkMuted,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            ReasoningOption(Reasoning.Off, "Thinking off", "Answers right away. Fastest.", value, onChange) { open = false }
+            ReasoningOption(Reasoning.Low, "Think briefly", "Reasons for up to about a thousand tokens.", value, onChange) { open = false }
+            ReasoningOption(Reasoning.High, "Think deeply", "Reasons for as long as it needs.", value, onChange) { open = false }
+        }
+    }
+}
+
+@Composable
+private fun ReasoningOption(
+    opt: Reasoning, title: String, detail: String, current: Reasoning,
+    onChange: (Reasoning) -> Unit, close: () -> Unit,
+) {
+    val c = Hexa.colors
+    DropdownMenuItem(
+        text = {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Text(title, style = HexaType.body, color = c.ink)
+                Text(detail, style = HexaType.caption, color = c.inkMuted)
+            }
+        },
+        trailingIcon = { if (opt == current) Icon(Icons.Outlined.Check, null, tint = c.ink) },
+        onClick = { onChange(opt); close() },
+    )
+}
+
+@Composable
+private fun SendStopButton(generating: Boolean, canSend: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+    val c = Hexa.colors
+    val active = generating || canSend
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(if (active) c.ink else c.raised)
+            .clickable(
+                enabled = active, role = Role.Button,
+                onClickLabel = if (generating) "Stop" else "Send",
+            ) { if (generating) onStop() else onSend() }
+            .semantics { contentDescription = if (generating) "Stop generating" else "Send message" },
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = generating,
+            transitionSpec = { (fadeIn(tween(140)) + scaleIn(tween(140), 0.6f)) togetherWith (fadeOut(tween(100)) + scaleOut(tween(100), 0.6f)) },
+            label = "sendStop",
+        ) { gen ->
+            if (gen) {
+                Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(c.bg))
+            } else {
+                Icon(Icons.Outlined.ArrowUpward, null, tint = if (active) c.bg else c.inkFaint, modifier = Modifier.size(24.dp))
+            }
+        }
+    }
+}

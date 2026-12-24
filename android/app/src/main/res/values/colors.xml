@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hexa_window">#0E1116</color>
+    <color name="hexa_accent">#7FD1B9</color>
+    <color name="hexa_mark">#C9D3E0</color>
+</resources>

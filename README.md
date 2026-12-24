@@ -133,7 +133,7 @@ ld.lld -shared -T src/hexagon_skel.lds -soname libqwen4_skel.so \
 ### 2. Build the Android APK
 
 ```bash
-cd android && zsh build_apk.sh
+cd android && ./build_apk.sh   # Gradle + Jetpack Compose (see android/README.md)
 # Produces android/build/Hexa.apk (~697 KB, embedding libhexa_engine.so and libqwen4_skel.so)
 adb install -r android/build/Hexa.apk
 ```
@@ -216,7 +216,7 @@ adb shell '
 | `src/qwen4_serve.h`, `src/qwen4_openai.h` | Embedded HTTP/1.1 + SSE server, JNI bridge, standard OpenAI `/v1/models` + `/v1/chat/completions` (`stream`, `tools[]` -> `tool_calls`, `reasoning_content`, auto KV prefix reuse), atomic split checkpoints, `/v1/loop` + `loop_ephemeral`, `history_delta` KV handoff |
 | `src/qwen4_tok.h`, `src/requant_dense_q4.c` | Zero-dependency BPE tokenizer and 4-bit `g64` dense weight requantizer |
 | `src/hello_*.c`, `src/npu_*.c`, `src/probe_cdsp.c`, `src/test_*.c`, `src/ufs_bench.c` | Standalone FastRPC, HVX Turbo+, VTCM, and UFS `O_DIRECT` hardware probes and microbenchmarks |
-| `android/` | Standalone pure-Java offline reference Android app (`build_apk.sh`, embedded JNI + Hexagon v79 engine, Loop selector + depth badge, vision, multi-session checkpoints, local tool calling, Markdown workspace) |
+| `android/` | Hexa Android app, Jetpack Compose (`build_apk.ps1` / `build_apk.sh` -> `android/build/Hexa.apk`): embedded JNI + Hexagon v79 engine, engine pill + model sheet (start/kill, idle auto-kill, laptop link), notification kill action + Quick Settings tile, streaming Markdown chat, vision, multi-session checkpoints with rewind, local tool calling, Markdown workspace. See `android/README.md` |
 | `scripts/` | Weight packing (`pack_*.py`, optional zero-numpy `pack_engram_fast.c` and `pack_vision_fast.c`, zero-dependency `pack_loop_sidecar.py`), lossless BF16 table downloaders (`download_embed_bf16.py`, `download_engram_bf16.py`), golden reference generator (`gen_golden.py`), optional headless ADB server script (`hexa-server.sh`) |
 | `docs/` | Model architecture specification ([docs/qwen4-spec.md](docs/qwen4-spec.md)) and detailed Turkish engineering log ([docs/README.md](docs/README.md)) |
 

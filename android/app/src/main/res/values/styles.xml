@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws everything; this theme only sets the pre-first-frame window colors. -->
+    <style name="Theme.Hexa" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/hexa_window</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:colorAccent">@color/hexa_accent</item>
+    </style>
+</resources>
