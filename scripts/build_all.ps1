@@ -56,8 +56,11 @@ if ($sdkCand) {
                 '-I', (Join-Path $sdkCand 'incs'),
                 '-I', (Join-Path $sdkCand 'incs\stddef'),
                 '-I', (Join-Path $sdkCand 'rtos\qurt\computev79\include\qurt'),
-                '-I', (Join-Path $sdkCand 'rtos\qurt\computev79\include\posix')
+                '-I', (Join-Path $sdkCand 'rtos\qurt\computev79\include\posix'),
+                '-I', (Join-Path $sdkCand 'libs\qhl_hmx\inc\qhblas_hmx'),
+                '-I', (Join-Path $sdkCand 'libs\qhl_hvx\inc\internal')
             )
+            $qhlHmxSrc = Join-Path $sdkCand 'libs\qhl_hmx\src\qhblas_hmx'
             $hmxAsm = Get-ChildItem $sdkCand -Recurse -Filter 'qurt_hmx_asm.o' -ErrorAction SilentlyContinue |
                 Where-Object { $_.FullName -match 'v79|v75|v73' } | Select-Object -First 1
             if ($hmxAsm) { $hexExtraObjs += $hmxAsm.FullName }
@@ -116,7 +119,36 @@ if (-not $SkipSkel) {
     & $hexClang @cArgs
     if ($LASTEXITCODE -ne 0) { throw "Hexagon clang failed ($LASTEXITCODE)" }
 
-    $lldArgs = @('-shared', '-T', 'src/hexagon_skel.lds', '-soname', 'libqwen4_skel.so', '-o', 'build/libqwen4_skel.so', 'build/qwen4_skel.o') + $hexExtraObjs
+    $qwenHmxObjs = @()
+    if ($sdkCand -and $qClang) {
+        $hmxCompiler = $qClang.FullName
+        $hmxIncs = @(
+            '-I', (Join-Path $sdkCand 'incs'),
+            '-I', (Join-Path $sdkCand 'incs\stddef'),
+            '-I', (Join-Path $sdkCand 'rtos\qurt\computev79\include\qurt'),
+            '-I', (Join-Path $sdkCand 'rtos\qurt\computev79\include\posix'),
+            '-I', (Join-Path $sdkCand 'libs\qhl_hmx\inc\qhblas_hmx'),
+            '-I', (Join-Path $sdkCand 'libs\qhl_hvx\inc\internal')
+        )
+        $hmxSrcDir = Join-Path $sdkCand 'libs\qhl_hmx\src\qhblas_hmx'
+        if ((Test-Path 'src/qwen4_hmx.c') -and (Test-Path $hmxSrcDir)) {
+            Write-Output "=== Compiling separate HMX TU (src/qwen4_hmx.c + qhl_hmx) with Qualcomm SDK ==="
+            $hArgs = @('-mv79', '-mhmx', '-mhvx', '-mhvx-length=128b', '-DQ4_HAS_HMX', '-O3', '-fPIC', '-ffreestanding', '-fno-builtin') + $hmxIncs + @('-Wall', '-Wextra', '-c', 'src/qwen4_hmx.c', '-o', 'build/qwen4_hmx.o')
+            & $hmxCompiler @hArgs
+            if ($LASTEXITCODE -ne 0) { throw "qwen4_hmx.c compile failed ($LASTEXITCODE)" }
+            $qwenHmxObjs += 'build/qwen4_hmx.o'
+            foreach ($qf in @('qhblas_hmx_matrix_matrix_mpy_ahf.c', 'qhblas_hmx_transfer_row_ahf.c', 'qhblas_hmx_transfer_column_ahf.c', 'qhblas_hmx_matrix_matrix_mpy_hf_sm.S')) {
+                $qPath = Join-Path $hmxSrcDir $qf
+                $qObj = Join-Path 'build' (($qf -replace '\.(c|S)$', '') + '.o')
+                $qArgs = @('-mv79', '-mhmx', '-mhvx', '-mhvx-length=128b', '-O3', '-fPIC', '-ffreestanding', '-fno-builtin') + $hmxIncs + @('-c', $qPath, '-o', $qObj)
+                & $hmxCompiler @qArgs
+                if ($LASTEXITCODE -ne 0) { throw "qhl_hmx compile failed for $qf ($LASTEXITCODE)" }
+                $qwenHmxObjs += $qObj
+            }
+        }
+    }
+
+    $lldArgs = @('-shared', '-T', 'src/hexagon_skel.lds', '-soname', 'libqwen4_skel.so', '-o', 'build/libqwen4_skel.so', 'build/qwen4_skel.o') + $qwenHmxObjs + $hexExtraObjs
     & $hexLld @lldArgs
     if ($LASTEXITCODE -ne 0) { throw "ld.lld failed ($LASTEXITCODE)" }
 
@@ -137,7 +169,24 @@ if ($BuildVerify) {
     )
     & $hexClang @vArgs
     if ($LASTEXITCODE -ne 0) { throw "test_v79_verify_skel clang failed ($LASTEXITCODE)" }
-    $vlldArgs = @('-shared', '-T', 'src/hexagon_skel.lds', '-soname', 'libtest_v79_verify_skel.so', '-o', 'build/libtest_v79_verify_skel.so', 'build/test_v79_verify_skel.o') + $hexExtraObjs
+    $qhlObjs = @()
+    if ($UseHmx -and $qhlHmxSrc -and (Test-Path $qhlHmxSrc)) {
+        $qhlFiles = @(
+            'qhblas_hmx_matrix_matrix_mpy_ahf.c',
+            'qhblas_hmx_transfer_row_ahf.c',
+            'qhblas_hmx_transfer_column_ahf.c',
+            'qhblas_hmx_matrix_matrix_mpy_hf_sm.S'
+        )
+        foreach ($qf in $qhlFiles) {
+            $qPath = Join-Path $qhlHmxSrc $qf
+            $qObj = Join-Path 'build' (($qf -replace '\.(c|S)$', '') + '.o')
+            $qArgs = @('-mv79', '-mhmx', '-mhvx', '-mhvx-length=128b', '-O3', '-fPIC', '-ffreestanding', '-fno-builtin') + $hexIncFlags + @('-c', $qPath, '-o', $qObj)
+            & $hexClang @qArgs
+            if ($LASTEXITCODE -ne 0) { throw "qhl_hmx compile failed for $qf ($LASTEXITCODE)" }
+            $qhlObjs += $qObj
+        }
+    }
+    $vlldArgs = @('-shared', '-T', 'src/hexagon_skel.lds', '-soname', 'libtest_v79_verify_skel.so', '-o', 'build/libtest_v79_verify_skel.so', 'build/test_v79_verify_skel.o') + $qhlObjs + $hexExtraObjs
     & $hexLld @vlldArgs
     if ($LASTEXITCODE -ne 0) { throw "test_v79_verify_skel ld.lld failed ($LASTEXITCODE)" }
     $pyCheck | python - 'build/test_v79_verify_skel.o' $hexDump $MaxSpills

@@ -44,9 +44,13 @@ extern void *HAP_mmap2(void *addr, size_t len, int prot, int flags, int fd, int3
 extern int HAP_munmap2(void *addr, size_t len) __attribute__((weak));
 extern int compute_resource_attr_init(void *attr) __attribute__((weak));
 extern int compute_resource_attr_set_vtcm_param_v2(void *attr, uint32_t size, uint32_t min_size, uint32_t single_page) __attribute__((weak));
+extern int compute_resource_attr_set_hmx_param(void *attr, uint32_t enable) __attribute__((weak));
 extern uint32_t compute_resource_acquire(void *attr, uint32_t timeout_us) __attribute__((weak));
 extern int compute_resource_attr_get_vtcm_ptr_v2(void *attr, void **ptr, uint32_t *size) __attribute__((weak));
 extern int compute_resource_release(uint32_t ctx_id) __attribute__((weak));
+extern int q4_hmx_init(uint32_t vtcm_rctx, void *vtcm_base, uint32_t vtcm_sz, uint32_t scratch_used_bytes) __attribute__((weak));
+extern void q4_hmx_shutdown(void) __attribute__((weak));
+extern int q4_hmx_q4_gemm_large(int B, int M, int K, const float *X, const uint8_t *W, const uint16_t *S, const uint16_t *Bptr, float *Y) __attribute__((weak));
 extern int qurt_thread_create(unsigned int *tid, qurt_thread_attr_t *attr, void (*entry)(void *), void *arg) __attribute__((weak));
 extern int qurt_thread_join(unsigned int tid, int *status) __attribute__((weak));
 extern void qurt_thread_exit(int status) __attribute__((weak));
@@ -5467,8 +5471,24 @@ static void dsp_queue_loop(void *arg) {
             if (B < 1) B = 1; if (B > Q4_GEMM_L_MAX_B) B = Q4_GEMM_L_MAX_B;
             g_cur_gemv.batch = (uint32_t)B;
             if (g_cur_gemv.n_mats > 4u) g_cur_gemv.n_mats = 4u;
-            dispatch_hvx(JOB_QUANT_Q4_L);
-            dispatch_hvx(JOB_Q4_GEMM_L);
+            int all_hmx = 0;
+            if (B >= 16 && q4_hmx_q4_gemm_large) {
+                all_hmx = 1;
+                const float *X_in = (const float *)(g_io_base + g_cur_gemv.x_off);
+                for (uint32_t m = 0; m < g_cur_gemv.n_mats; m++) {
+                    int rc = q4_hmx_q4_gemm_large(
+                        B, (int)g_cur_gemv.mats[m].out_dim, (int)g_cur_gemv.in_dim, X_in,
+                        (const uint8_t *)(uintptr_t)g_cur_gemv.mats[m].w_va,
+                        (const uint16_t *)(uintptr_t)g_cur_gemv.mats[m].s_va,
+                        (const uint16_t *)(uintptr_t)g_cur_gemv.mats[m].b_va,
+                        (float *)(g_io_base + g_cur_gemv.mats[m].y_off));
+                    if (rc != 0) { all_hmx = 0; break; }
+                }
+            }
+            if (!all_hmx) {
+                dispatch_hvx(JOB_QUANT_Q4_L);
+                dispatch_hvx(JOB_Q4_GEMM_L);
+            }
             uint32_t y_start = g_cur_gemv.mats[0].y_off;
             uint32_t last_m  = (g_cur_gemv.n_mats > 0u) ? (g_cur_gemv.n_mats - 1u) : 0u;
             uint32_t y_end   = g_cur_gemv.mats[last_m].y_off + g_cur_gemv.mats[last_m].out_dim * (uint32_t)B * 4u;
@@ -5600,13 +5620,26 @@ static int do_init(uint32_t sc, remote_arg *pra) {
         uint8_t attr[128] __attribute__((aligned(8)));
         for (int i = 0; i < 128; i++) attr[i] = 0;
         compute_resource_attr_init(attr);
-        compute_resource_attr_set_vtcm_param_v2(attr, 8u * 1024u * 1024u, 256u * 1024u, 0);
-        uint32_t rctx = compute_resource_acquire(attr, 500000u);
+        uint32_t rctx = 0;
+        int got_hmx_attr = 0;
+        if (compute_resource_attr_set_hmx_param) {
+            compute_resource_attr_set_vtcm_param_v2(attr, 8u * 1024u * 1024u, 2u * 1024u * 1024u, 1);
+            compute_resource_attr_set_hmx_param(attr, 1);
+            rctx = compute_resource_acquire(attr, 500000u);
+            if (rctx) got_hmx_attr = 1;
+        }
+        if (!rctx) {
+            for (int i = 0; i < 128; i++) attr[i] = 0;
+            compute_resource_attr_init(attr);
+            compute_resource_attr_set_vtcm_param_v2(attr, 8u * 1024u * 1024u, 256u * 1024u, 0);
+            rctx = compute_resource_acquire(attr, 500000u);
+        }
         if (rctx) {
             void *vp = 0; uint32_t vs = 0;
             if (compute_resource_attr_get_vtcm_ptr_v2(attr, &vp, &vs) == 0 && vp && vs >= sizeof(vtcm_scratch_t)) {
                 g_vtcm_rctx = rctx; g_vtcm_sz = vs;
                 g_sc = (vtcm_scratch_t *)vp;
+                if (got_hmx_attr && q4_hmx_init) q4_hmx_init(rctx, vp, vs, (uint32_t)sizeof(vtcm_scratch_t));
             } else if (compute_resource_release) {
                 compute_resource_release(rctx);
             }
@@ -5679,6 +5712,7 @@ static void shutdown_all(void) {
     }
     g_nmaps = 0; g_io_base = 0;
     if (g_vtcm_rctx && compute_resource_release) {
+        if (q4_hmx_shutdown) q4_hmx_shutdown();
         compute_resource_release(g_vtcm_rctx);
         g_vtcm_rctx = 0; g_vtcm_sz = 0; g_sc = &g_fallback_scratch;
     }

@@ -22,6 +22,8 @@
 #ifdef Q4_HAS_HMX
 #include "HAP_power.h"
 #include "HAP_compute_res.h"
+#include "qhblas_hmx.h"
+#include "qurt_hmx.h"
 #endif
 
 typedef uint32_t remote_handle;
@@ -834,6 +836,80 @@ int test_v79_verify_skel_handle_invoke(remote_handle64 h, uint32_t sc, remote_ar
         out[5] = (qurt_hmx_lock != 0) ? (uint32_t)qurt_hmx_lock(0) : 0xdeadbeefu;
 #endif
         return 0;
+    }
+    if (method == 8) {
+        /* Method 8: Live 32x64 x 64x64 -> 32x64 FP16 HMX matmul via Qualcomm qhl_hmx */
+        __fp16 *A = (__fp16 *)pra[0].buf.pv;
+        __fp16 *B = (__fp16 *)pra[1].buf.pv;
+        __fp16 *C = (__fp16 *)pra[2].buf.pv;
+        uint64_t *stats = (uint64_t *)pra[3].buf.pv;
+        stats[0] = 0; stats[1] = 0; stats[2] = 0; stats[3] = 0xdeadbeefULL;
+#ifdef Q4_HAS_HMX
+        compute_res_attr_t res_info;
+        int rc = HAP_compute_res_attr_init(&res_info);
+        if (rc != 0) { stats[0] = (uint64_t)(uint32_t)rc; return -2; }
+        HAP_compute_res_attr_set_vtcm_param(&res_info, 2u * 1024u * 1024u, 1);
+        HAP_compute_res_attr_set_hmx_param(&res_info, 1);
+        uint32_t ctx_id = HAP_compute_res_acquire(&res_info, 10000u);
+        stats[2] = (uint64_t)ctx_id;
+        if (!ctx_id) { stats[0] = 0xbadc0de1ULL; return -3; }
+        uint8_t *vtcm = (uint8_t *)HAP_compute_res_attr_get_vtcm_ptr(&res_info);
+        if (!vtcm) { HAP_compute_res_release(ctx_id); stats[0] = 0xbadc0de2ULL; return -4; }
+
+        int pwr_state = 0;
+        HAP_power_request_t pr;
+        __builtin_memset(&pr, 0, sizeof(pr));
+        pr.type = HAP_power_set_HMX; pr.hmx.power_up = 1;
+        int prc1 = HAP_power_set((void *)&pwr_state, &pr);
+        __builtin_memset(&pr, 0, sizeof(pr));
+        pr.type = HAP_power_set_HVX; pr.hvx.power_up = 1;
+        int prc2 = HAP_power_set((void *)&pwr_state, &pr);
+        if (prc1 != 0 || prc2 != 0) {
+            stats[0] = ((uint64_t)(uint32_t)prc1 << 32) | (uint32_t)prc2;
+            HAP_compute_res_release(ctx_id);
+            return -5;
+        }
+
+        int lrc = HAP_compute_res_hmx_lock(ctx_id);
+        stats[3] = (uint64_t)(uint32_t)lrc;
+        if (lrc != 0) {
+            __builtin_memset(&pr, 0, sizeof(pr));
+            pr.type = HAP_power_set_HMX; pr.hmx.power_up = 0;
+            HAP_power_set((void *)&pwr_state, &pr);
+            HAP_compute_res_release(ctx_id);
+            return -6;
+        }
+
+        const uint32_t M = 32u, K = 64u, N = 64u;
+        const uint32_t A_off = 0u;
+        const uint32_t B_off = M * K * 2u;                              /* 4096 B */
+        const uint32_t BIAS_off = B_off + (K * N + M * N) * 2u;         /* matches qhblas_hmx_matrix_matrix_mpy_ahf.c:67 */
+        const uint32_t C_off = BIAS_off + (M * N) * 2u;
+        __builtin_memset(vtcm + BIAS_off, 0, M * N * 2u);
+        uint32_t *bias_lo = (uint32_t *)(vtcm + BIAS_off);
+        uint32_t *bias_hi = (uint32_t *)(vtcm + BIAS_off + 128u);
+        for (int ch = 0; ch < 32; ch++) {
+            bias_lo[ch] = 0x00003C00u; /* NG-ISA-04: output bias=0, scale=1.0 fp16 */
+            bias_hi[ch] = 0x00000000u;
+        }
+
+        qhblas_hmx_transfer_row_ahf(A, vtcm + A_off, K);
+        qhblas_hmx_transfer_column_ahf(B, vtcm + B_off, K, N);
+        uint64_t t0 = qurt_sysclock_get_hw_ticks ? qurt_sysclock_get_hw_ticks() : 0;
+        qhblas_hmx_matrix_matrix_mpy_ahf(vtcm + A_off, vtcm + B_off, vtcm + C_off, C, M, K, N);
+        uint64_t t1 = qurt_sysclock_get_hw_ticks ? qurt_sysclock_get_hw_ticks() : 0;
+        stats[1] = (t1 >= t0) ? (t1 - t0) : 0;
+
+        HAP_compute_res_hmx_unlock(ctx_id);
+        __builtin_memset(&pr, 0, sizeof(pr));
+        pr.type = HAP_power_set_HMX; pr.hmx.power_up = 0;
+        HAP_power_set((void *)&pwr_state, &pr);
+        HAP_compute_res_release(ctx_id);
+        stats[0] = 1u;
+        return 0;
+#else
+        return -1;
+#endif
     }
     return -1;
 }

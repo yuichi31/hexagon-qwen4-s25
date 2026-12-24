@@ -151,6 +151,66 @@ int main(int argc, char **argv) {
         dlclose(lib);
         return (rc == 0) ? 0 : 4;
     }
+    if (argc > 1 && strcmp(argv[1], "--hmx-matmul") == 0) {
+        void *lib = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW);
+        if (!lib) { printf("HMX_MATMUL: FAIL dlopen\n"); return 1; }
+        int (*sess_ctrl)(uint32_t, void *, uint32_t) = dlsym(lib, "remote_session_control");
+        int (*h_open)(const char *, remote_handle64 *) = dlsym(lib, "remote_handle64_open");
+        int (*h_invoke)(remote_handle64, uint32_t, remote_arg *) = dlsym(lib, "remote_handle64_invoke");
+        int (*h_close)(remote_handle64) = dlsym(lib, "remote_handle64_close");
+        void (*rpcmem_init)(void) = dlsym(lib, "rpcmem_init");
+        void *(*rpcmem_alloc)(int, uint32_t, int) = dlsym(lib, "rpcmem_alloc");
+        void (*rpcmem_free)(void *) = dlsym(lib, "rpcmem_free");
+        struct remote_rpc_control_unsigned_module umod = { CDSP_DOMAIN_ID, 1 };
+        if (sess_ctrl(DSPRPC_CONTROL_UNSIGNED_MODULE, &umod, sizeof(umod)) != 0) return 2;
+        remote_handle64 h = 0;
+        if (h_open("file:///libtest_v79_verify_skel.so?test_v79_verify_skel_handle_invoke&_modver=1.0&_dom=cdsp", &h) != 0) return 3;
+        rpcmem_init();
+        const int M = 32, K = 64, N = 64;
+        _Float16 *A = rpcmem_alloc(25, 1, M * K * 2);
+        _Float16 *B = rpcmem_alloc(25, 1, K * N * 2);
+        _Float16 *C = rpcmem_alloc(25, 1, M * N * 2);
+        uint64_t *stats = rpcmem_alloc(25, 1, 64);
+        memset(C, 0, M * N * 2);
+        memset(stats, 0, 64);
+        uint32_t rng = 0xCAFEBABEu;
+        for (int i = 0; i < M * K; i++) {
+            rng = rng * 1664525u + 1013904223u;
+            A[i] = (_Float16)(((float)(int32_t)(rng >> 16) / 32768.0f) * 0.5f);
+        }
+        for (int i = 0; i < K * N; i++) {
+            rng = rng * 1664525u + 1013904223u;
+            B[i] = (_Float16)(((float)(int32_t)(rng >> 16) / 32768.0f) * 0.5f);
+        }
+        remote_arg ra[4] = {
+            { .buf = { A, (size_t)M * K * 2 } },
+            { .buf = { B, (size_t)K * N * 2 } },
+            { .buf = { C, (size_t)M * N * 2 } },
+            { .buf = { stats, 32 } },
+        };
+        int rc = h_invoke(h, REMOTE_SCALARS_MAKE(8, 2, 2), ra);
+        float max_err = 0.0f;
+        double sig = 0.0, noise = 0.0;
+        for (int i = 0; i < M; i++) {
+            for (int j = 0; j < N; j++) {
+                float ref = 0.0f;
+                for (int k = 0; k < K; k++) ref += (float)A[i * K + k] * (float)B[k * N + j];
+                float got = (float)C[i * N + j];
+                float e = fabsf(got - ref);
+                if (e > max_err) max_err = e;
+                sig += (double)ref * (double)ref;
+                noise += (double)e * (double)e;
+            }
+        }
+        double snr_db = (noise > 0.0) ? (10.0 * log10(sig / noise)) : 999.0;
+        printf("[HMX_MATMUL] invoke_rc=0x%x rc_flags=0x%llx ctx_id=0x%llx lock_rc=0x%llx max_abs_err=%.5f snr_db=%.2f ticks=%llu\n",
+               rc, (unsigned long long)stats[0], (unsigned long long)stats[2], (unsigned long long)stats[3],
+               max_err, snr_db, (unsigned long long)stats[1]);
+        rpcmem_free(A); rpcmem_free(B); rpcmem_free(C); rpcmem_free(stats);
+        h_close(h);
+        dlclose(lib);
+        return (rc == 0 && snr_db >= 45.0 && max_err < 0.05f) ? 0 : 4;
+    }
     if (argc > 1 && strcmp(argv[1], "--q2-probe") == 0) {
         void *lib = dlopen("/vendor/lib64/libcdsprpc.so", RTLD_NOW);
         if (!lib) { printf("Q2_PROBE: FAIL dlopen\n"); return 1; }
