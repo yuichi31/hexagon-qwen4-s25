@@ -389,6 +389,11 @@ typedef struct {
     float    exl3_fu_t[N_HVX_THREADS][6][512]      __attribute__((aligned(128)));
     float    exl3_y_t[N_HVX_THREADS][6][2048]      __attribute__((aligned(128)));
     uint32_t exl3_vst_t[N_HVX_THREADS][32]         __attribute__((aligned(128)));
+    /* Stack 3B: Planar Q2_g32 W2-SEQ compact g32 activation buffers (15 KB / 8 MB VTCM) */
+    int8_t   xev_g32_b[6][1024]                    __attribute__((aligned(128)));
+    int8_t   xod_g32_b[6][1024]                    __attribute__((aligned(128)));
+    float    xsc_g32_b[6][64]                      __attribute__((aligned(128)));
+    float    xsx_g32_b[6][64]                      __attribute__((aligned(128)));
 } vtcm_scratch_t;
 
 static vtcm_scratch_t g_fallback_scratch __attribute__((aligned(128)));
@@ -454,7 +459,11 @@ enum {
     JOB_EXL3_INIT_LUT = 37,
     JOB_EXL3_B_RUN    = 38,
     JOB_MOE_Q3_GU     = 39,
-    JOB_MOE_Q3_DOWN   = 40
+    JOB_MOE_Q3_DOWN   = 40,
+    JOB_QUANT_Q2_B    = 41,
+    JOB_MOE_Q2_GU     = 42,
+    JOB_MOE_Q2_SILU   = 43,
+    JOB_MOE_Q2_DOWN   = 44
 };
 
 static q4_cmd_moe_macro_t g_cur_moe_macro;
@@ -4614,6 +4623,256 @@ static void exec_moe_q3_down(int tid) {
     }
 }
 
+/* ---------------- Stack 3B: Planar Q2_g32 W2-SEQ (0.983 MB/exp, zero-LUT HVX vrmpy) ---------------- */
+#define Q4_Q2_PROJ_ONE 327680u
+
+__attribute__((noinline))
+static void exec_quant_q2_batch(int tid) {
+    const int B = (int)g_cur_moe_b.batch;
+    const float *X_all = (const float *)(g_io_base + g_cur_moe_b.x_off);
+    const int total_g = B * 64;
+    const int g0 = (total_g * tid) / N_HVX_THREADS;
+    const int g1 = (total_g * (tid + 1)) / N_HVX_THREADS;
+    for (int gi = g0; gi < g1; gi++) {
+        int b = gi >> 6, g = gi & 63;
+        const float *xg = X_all + (size_t)b * Q4_D + (size_t)g * 32u;
+        float amax = 0.0f;
+        for (int i = 0; i < 32; i++) {
+            float a = xg[i] < 0.0f ? -xg[i] : xg[i];
+            if (a > amax) amax = a;
+        }
+        float sc = (amax > 1e-12f) ? (amax * (1.0f / 127.0f)) : 0.0f;
+        float inv = (sc > 0.0f) ? (1.0f / sc) : 0.0f;
+        int sum_x = 0, base = g * 16;
+        for (int i = 0; i < 16; i++) {
+            float fe = xg[2 * i] * inv;
+            float fo = xg[2 * i + 1] * inv;
+            int qe = (int)(fe >= 0.0f ? (fe + 0.5f) : (fe - 0.5f));
+            int qo = (int)(fo >= 0.0f ? (fo + 0.5f) : (fo - 0.5f));
+            if (qe > 127) qe = 127; else if (qe < -127) qe = -127;
+            if (qo > 127) qo = 127; else if (qo < -127) qo = -127;
+            g_sc->xev_g32_b[b][base + i] = (int8_t)qe;
+            g_sc->xod_g32_b[b][base + i] = (int8_t)qo;
+            sum_x += qe + qo;
+        }
+        g_sc->xsc_g32_b[b][g] = sc;
+        g_sc->xsx_g32_b[b][g] = sc * (float)sum_x;
+    }
+}
+
+__attribute__((noinline))
+static float q2_dot_row_k2048_scalar_clean(const uint8_t *w_l2, const uint16_t *s_row,
+                                           const int8_t *xe, const int8_t *xo,
+                                           const float *xsc, const float *xsx) {
+    /* Zero-spill W2-SEQ dot product (symmetric {-3,-1,+1,+3}, w = bf16(s) * (2*q - 3)) */
+    float acc = 0.0f;
+    for (int j = 0; j < 4; j++) {
+        const uint8_t *wj = w_l2 + (size_t)j * 128u;
+        for (int s = 0; s < 8; s++) {
+            const uint8_t *wg = wj + (size_t)s * 16u;
+            int g0 = j * 16 + s, g1 = g0 + 8;
+            int o0 = g0 * 16, o1 = g1 * 16;
+            int32_t d0 = 0, d1 = 0;
+            for (int i = 0; i < 16; i++) {
+                uint8_t raw = wg[i];
+                d0 += (int32_t)(raw & 3u)         * (int32_t)xe[o0 + i];
+                d0 += (int32_t)((raw >> 2) & 3u)  * (int32_t)xo[o0 + i];
+                d1 += (int32_t)((raw >> 4) & 3u)  * (int32_t)xe[o1 + i];
+                d1 += (int32_t)(raw >> 6)         * (int32_t)xo[o1 + i];
+            }
+            union { uint32_t u; float f; } us0 = { (uint32_t)s_row[g0] << 16 };
+            union { uint32_t u; float f; } us1 = { (uint32_t)s_row[g1] << 16 };
+            acc += us0.f * (2.0f * (float)d0 * xsc[g0] - 3.0f * xsx[g0]);
+            acc += us1.f * (2.0f * (float)d1 * xsc[g1] - 3.0f * xsx[g1]);
+        }
+    }
+    return acc;
+}
+
+__attribute__((noinline))
+static float q2_dot_row_k512_scalar_clean(const uint8_t *w_l2, const uint16_t *s_row,
+                                          const int8_t *he, const int8_t *ho,
+                                          const float *hsc, const float *hsx) {
+    float acc = 0.0f;
+    for (int s = 0; s < 8; s++) {
+        const uint8_t *wg = w_l2 + (size_t)s * 16u;
+        int g0 = s, g1 = s + 8;
+        int o0 = g0 * 16, o1 = g1 * 16;
+        int32_t d0 = 0, d1 = 0;
+        for (int i = 0; i < 16; i++) {
+            uint8_t raw = wg[i];
+            d0 += (int32_t)(raw & 3u)        * (int32_t)he[o0 + i];
+            d0 += (int32_t)((raw >> 2) & 3u) * (int32_t)ho[o0 + i];
+            d1 += (int32_t)((raw >> 4) & 3u) * (int32_t)he[o1 + i];
+            d1 += (int32_t)(raw >> 6)        * (int32_t)ho[o1 + i];
+        }
+        union { uint32_t u; float f; } us0 = { (uint32_t)s_row[g0] << 16 };
+        union { uint32_t u; float f; } us1 = { (uint32_t)s_row[g1] << 16 };
+        acc += us0.f * (2.0f * (float)d0 * hsc[g0] - 3.0f * hsx[g0]);
+        acc += us1.f * (2.0f * (float)d1 * hsc[g1] - 3.0f * hsx[g1]);
+    }
+    return acc;
+}
+
+__attribute__((noinline))
+static void exec_moe_q2_gu(int tid) {
+    const int n_exp = (int)g_cur_moe_b.n_exp;
+    if (n_exp <= 0) return;
+    const int total_rows = n_exp * 2 * Q4_MOE_INTER;
+    const int idx0 = (total_rows * tid) / N_HVX_THREADS;
+    const int idx1 = (total_rows * (tid + 1)) / N_HVX_THREADS;
+    const HVX_Vector mask0f = Q6_V_vsplat_R(0x0f0f0f0f);
+
+    for (int idx = idx0; idx < idx1; idx++) {
+        int e = idx >> 10, is_up = (idx >> 9) & 1, r = idx & 511;
+        const int is_q4 = (g_mb_exps[e].tok_mask & Q4_MOE_EXP_IS_Q4) != 0u;
+        const int cnt = g_mb_ntoks[e];
+        const int pbase = g_mb_pair_base[e];
+
+        if (is_q4) {
+            const uint8_t *base = (const uint8_t *)(uintptr_t)g_mb_exps[e].exp_va + (is_up ? Q4_EXPERT_ONE : 0u);
+            const uint8_t *wr = base + (size_t)r * 1024u;
+            const HVX_Vector *pw = (const HVX_Vector *)wr;
+            const HVX_Vector s_sf = hvx_load_32_bf16_as_sf((const uint16_t *)(base + 524288u) + (size_t)r * 32u);
+            const HVX_Vector b_sf = hvx_load_32_bf16_as_sf((const uint16_t *)(base + 524288u + 32768u) + (size_t)r * 32u);
+            for (int k = 0; k < cnt; k++) {
+                int b = g_mb_toks[e][k];
+                const HVX_Vector *xe = (const HVX_Vector *)g_sc->xev_b[b];
+                const HVX_Vector *xo = (const HVX_Vector *)g_sc->xod_b[b];
+                HVX_Vector d_all = q3_hvx_reduce_d8(
+                    q4_block_dot(pw[0], xe[0], xo[0], mask0f), q4_block_dot(pw[1], xe[1], xo[1], mask0f),
+                    q4_block_dot(pw[2], xe[2], xo[2], mask0f), q4_block_dot(pw[3], xe[3], xo[3], mask0f),
+                    q4_block_dot(pw[4], xe[4], xo[4], mask0f), q4_block_dot(pw[5], xe[5], xo[5], mask0f),
+                    q4_block_dot(pw[6], xe[6], xo[6], mask0f), q4_block_dot(pw[7], xe[7], xo[7], mask0f));
+                HVX_Vector t = Q6_Vsf_vadd_VsfVsf(
+                    Q6_Vsf_vmpy_VsfVsf(Q6_Vsf_equals_Vw(d_all), Q6_Vsf_vmpy_VsfVsf(s_sf, *(const HVX_Vector *)g_sc->xsc_b[b])),
+                    Q6_Vsf_vmpy_VsfVsf(b_sf, *(const HVX_Vector *)g_sc->xsx_b[b]));
+                float val = hvx_reduce_sf32(t);
+                if (!is_up) g_sc->moe_gate_b[pbase + k][r] = val; else g_sc->moe_up_b[pbase + k][r] = val;
+            }
+            continue;
+        }
+
+        const uint8_t *base = (const uint8_t *)(uintptr_t)g_mb_exps[e].exp_va + (is_up ? Q4_Q2_PROJ_ONE : 0u);
+        const uint8_t *w_l2 = base + (size_t)r * 512u;
+        const uint16_t *s_row = (const uint16_t *)(base + 262144u) + (size_t)r * 64u;
+        if (r + 12 < Q4_MOE_INTER) hex_l2fetch(w_l2 + 12u * 512u, 512u, 512u, 1);
+        for (int k = 0; k < cnt; k++) {
+            int b = g_mb_toks[e][k];
+            float val = q2_dot_row_k2048_scalar_clean(w_l2, s_row,
+                                                       g_sc->xev_g32_b[b], g_sc->xod_g32_b[b],
+                                                       g_sc->xsc_g32_b[b], g_sc->xsx_g32_b[b]);
+            if (!is_up) g_sc->moe_gate_b[pbase + k][r] = val; else g_sc->moe_up_b[pbase + k][r] = val;
+        }
+    }
+}
+
+__attribute__((noinline))
+static void exec_moe_q2_silu(int tid) {
+    /* Pair-parallel SwiGLU + routing weight + g32 quantization (reuses moe_hsc_rep[p][32]!) */
+    const int np = g_mb_n_pairs;
+    for (int p = tid; p < np; p += N_HVX_THREADS) {
+        int e = 0;
+        while (e + 1 < (int)g_cur_moe_b.n_exp && p >= (int)(g_mb_pair_base[e] + g_mb_ntoks[e])) e++;
+        int is_q4 = (g_mb_exps[e].tok_mask & Q4_MOE_EXP_IS_Q4) != 0u;
+        float rw = g_mb_pair_w[p];
+        float h[Q4_MOE_INTER];
+        for (int i = 0; i < Q4_MOE_INTER; i++) {
+            float g = g_sc->moe_gate_b[p][i];
+            h[i] = (g * rw / (1.0f + fast_expf(-g))) * g_sc->moe_up_b[p][i];
+        }
+        if (is_q4) {
+            /* g64 (8 groups) for Q4_g64 shared_expert */
+            for (int g = 0; g < 8; g++) {
+                float amax = 0.0f;
+                for (int i = 0; i < 64; i++) { float a = h[g * 64 + i] < 0 ? -h[g * 64 + i] : h[g * 64 + i]; if (a > amax) amax = a; }
+                float sc = amax > 1e-12f ? amax * (1.0f / 127.0f) : 0.0f;
+                float inv = sc > 0.0f ? 1.0f / sc : 0.0f;
+                int sx = 0;
+                for (int i = 0; i < 32; i++) {
+                    float fe = h[g * 64 + 2 * i] * inv, fo = h[g * 64 + 2 * i + 1] * inv;
+                    int qe = (int)(fe >= 0 ? fe + 0.5f : fe - 0.5f), qo = (int)(fo >= 0 ? fo + 0.5f : fo - 0.5f);
+                    if (qe > 127) qe = 127; else if (qe < -127) qe = -127;
+                    if (qo > 127) qo = 127; else if (qo < -127) qo = -127;
+                    g_sc->hev_b[p][g * 32 + i] = (int8_t)qe;
+                    g_sc->hod_b[p][g * 32 + i] = (int8_t)qo;
+                    sx += qe + qo;
+                }
+                g_sc->hsc_wb[p][g] = sc;
+                g_sc->hsx_wb[p][g] = sc * (float)sx;
+                for (int rep = 0; rep < 4; rep++) {
+                    g_sc->moe_hsc_rep[p][rep * 8 + g] = sc;
+                    g_sc->moe_hsx_rep[p][rep * 8 + g] = sc * (float)sx;
+                }
+            }
+        } else {
+            /* g32 (16 groups) for Q2_g32 experts */
+            for (int g = 0; g < 16; g++) {
+                float amax = 0.0f;
+                for (int i = 0; i < 32; i++) { float a = h[g * 32 + i] < 0 ? -h[g * 32 + i] : h[g * 32 + i]; if (a > amax) amax = a; }
+                float sc = amax > 1e-12f ? amax * (1.0f / 127.0f) : 0.0f;
+                float inv = sc > 0.0f ? 1.0f / sc : 0.0f;
+                int sx = 0;
+                for (int i = 0; i < 16; i++) {
+                    float fe = h[g * 32 + 2 * i] * inv, fo = h[g * 32 + 2 * i + 1] * inv;
+                    int qe = (int)(fe >= 0 ? fe + 0.5f : fe - 0.5f), qo = (int)(fo >= 0 ? fo + 0.5f : fo - 0.5f);
+                    if (qe > 127) qe = 127; else if (qe < -127) qe = -127;
+                    if (qo > 127) qo = 127; else if (qo < -127) qo = -127;
+                    g_sc->hev_b[p][g * 16 + i] = (int8_t)qe;
+                    g_sc->hod_b[p][g * 16 + i] = (int8_t)qo;
+                    sx += qe + qo;
+                }
+                g_sc->moe_hsc_rep[p][g] = sc;
+                g_sc->moe_hsx_rep[p][g] = sc * (float)sx;
+            }
+        }
+    }
+}
+
+__attribute__((noinline))
+static void exec_moe_q2_down(int tid) {
+    const int B = (int)g_cur_moe_b.batch;
+    const int n_exp = (int)g_cur_moe_b.n_exp;
+    int r0, r1;
+    hvx_split_rows32(Q4_D, tid, &r0, &r1);
+    const int nrows = r1 - r0;
+    float *Y_all = (float *)(g_io_base + g_cur_moe_b.y_off);
+
+    float y_acc[6][Q4_MOE_DOWN_MAX_ROWS] __attribute__((aligned(128)));
+    for (int b = 0; b < B; b++) {
+        float *ya = y_acc[b];
+        for (int i = 0; i < nrows; i++) ya[i] = 0.0f;
+    }
+    for (int e = 0; e < n_exp; e++) {
+        const int is_q4 = (g_mb_exps[e].tok_mask & Q4_MOE_EXP_IS_Q4) != 0u;
+        const int cnt = g_mb_ntoks[e];
+        const int pbase = g_mb_pair_base[e];
+        if (is_q4) {
+            exec_moe_q3_down_q4_one(e, cnt, pbase, r0, r1, y_acc);
+        } else {
+            const uint8_t *base = (const uint8_t *)(uintptr_t)g_mb_exps[e].exp_va + 2u * Q4_Q2_PROJ_ONE;
+            const uint16_t *S = (const uint16_t *)(base + 262144u);
+            for (int r = r0; r < r1; r++) {
+                const uint8_t *wr = base + (size_t)r * 128u;
+                const uint16_t *sr = S + (size_t)r * 16u;
+                int idx = r - r0;
+                for (int k = 0; k < cnt; k++) {
+                    int p = pbase + k;
+                    int b = g_mb_toks[e][k];
+                    y_acc[b][idx] += q2_dot_row_k512_scalar_clean(wr, sr,
+                                                                   g_sc->hev_b[p], g_sc->hod_b[p],
+                                                                   g_sc->moe_hsc_rep[p], g_sc->moe_hsx_rep[p]);
+                }
+            }
+        }
+    }
+    for (int b = 0; b < B; b++) {
+        float *dst = Y_all + (size_t)b * Q4_D + r0;
+        const float *ya = y_acc[b];
+        for (int i = 0; i < nrows; i++) dst[i] = ya[i];
+    }
+}
+
 /* ---------------- Persistent 6-Thread HVX Worker Pool ---------------- */
 static void run_job_slice(int tid) {
     switch (g_job_type) {
@@ -4656,6 +4915,10 @@ static void run_job_slice(int tid) {
         case JOB_EXL3_B_RUN:   exec_exl3_b_run(tid);       break;
         case JOB_MOE_Q3_GU:    exec_moe_q3_gu(tid);        break;
         case JOB_MOE_Q3_DOWN:  exec_moe_q3_down(tid);      break;
+        case JOB_QUANT_Q2_B:   exec_quant_q2_batch(tid);   break;
+        case JOB_MOE_Q2_GU:    exec_moe_q2_gu(tid);        break;
+        case JOB_MOE_Q2_SILU:  exec_moe_q2_silu(tid);      break;
+        case JOB_MOE_Q2_DOWN:  exec_moe_q2_down(tid);      break;
         default: break;
     }
 }
@@ -5065,6 +5328,47 @@ static void dsp_queue_loop(void *arg) {
             dispatch_hvx(JOB_MOE_Q3_GU);
             dispatch_hvx(JOB_MOE_B_SILU);
             dispatch_hvx(JOB_MOE_Q3_DOWN);
+            tx_bufs[0].fd      = g_io_fd;
+            tx_bufs[0].offset  = g_cur_moe_b.y_off;
+            tx_bufs[0].size    = (uint32_t)B * Q4_D * 4u;
+            tx_bufs[0].flags   = Q4_DQ_BUF_FLUSH_SENDER | Q4_DQ_BUF_INVAL_RECIP;
+            tx_bufs[0].address = 0;
+            n_tx_bufs = 1;
+        } else if (cmd.hdr.op == Q4_OP_MOE_Q2_BATCH && g_io_base) {
+            g_cur_moe_b = cmd.moe_b;
+            int B = (int)g_cur_moe_b.batch;
+            if (B < 1) B = 1; if (B > 6) B = 6;
+            int ne = (int)g_cur_moe_b.n_exp;
+            if (ne > Q4_MOE_BATCH_MAX_EXP) ne = Q4_MOE_BATCH_MAX_EXP;
+            g_cur_moe_b.batch = (uint32_t)B;
+            g_cur_moe_b.n_exp = (uint32_t)ne;
+            const q4_moe_batch_exp_t *src_e = (const q4_moe_batch_exp_t *)(g_io_base + g_cur_moe_b.desc_off);
+            int np = 0, any_q4 = 0;
+            for (int e = 0; e < ne; e++) {
+                g_mb_exps[e] = src_e[e];
+                if (src_e[e].tok_mask & Q4_MOE_EXP_IS_Q4) any_q4 = 1;
+                g_mb_pair_base[e] = (uint8_t)np;
+                uint32_t msk = src_e[e].tok_mask & 0x3Fu;
+                int cnt = 0;
+                for (int b = 0; b < B; b++) {
+                    if ((msk & (1u << b)) && np < Q4_MOE_BATCH_MAX_PAIRS) {
+                        g_mb_toks[e][cnt++] = (uint8_t)b;
+                        g_mb_pair_tok[np] = (uint8_t)b;
+                        g_mb_pair_w[np]   = src_e[e].w[b];
+                        np++;
+                    }
+                }
+                g_mb_ntoks[e] = (uint8_t)cnt;
+            }
+            g_mb_n_pairs = np;
+            g_cur_gemv.in_dim = Q4_D;
+            g_cur_gemv.batch  = (uint32_t)B;
+            g_cur_gemv.x_off  = g_cur_moe_b.x_off;
+            if (any_q4) dispatch_hvx(JOB_QUANT_Q4_B);
+            dispatch_hvx(JOB_QUANT_Q2_B);
+            dispatch_hvx(JOB_MOE_Q2_GU);
+            dispatch_hvx(JOB_MOE_Q2_SILU);
+            dispatch_hvx(JOB_MOE_Q2_DOWN);
             tx_bufs[0].fd      = g_io_fd;
             tx_bufs[0].offset  = g_cur_moe_b.y_off;
             tx_bufs[0].size    = (uint32_t)B * Q4_D * 4u;

@@ -143,6 +143,7 @@ static void q4_resolve_experts_file(const char *dir, char *out, size_t cap) {
 }
 #include "qwen4_exl3_mcg3.h"
 #include "qwen4_q3_g64.h"
+#include "qwen4_q2_g32.h"
 static const char *g_engram_name = NULL; /* NULL = auto-prefer lossless qwen4_engram_bf16.bin if complete, else qwen4_engram.bin */
 static int g_ec_prewarm  = 0;            /* CLI --prewarm (server standalone_npu enables automatically via state_dir) */
 static int g_ec_save_hot = 0;            /* CLI --save-hot (server standalone_npu saves automatically on unload) */
@@ -1354,8 +1355,14 @@ typedef struct {
     int      npu_backed;
     int      is_exl3;
     int      is_q3;
-    size_t   expert_stride; /* Q4_EXPERT_STRIDE (1,769,472), Q4_EXL3_SLAB_BYTES (1,196,032), or Q4_Q3_SLAB_BYTES (1,376,256) */
-    uint64_t file_data_off; /* 0 for raw Q4 experts, 4096 for Q4EXL301 / Q4Q3G641 */
+    int      is_q2;         /* Stack 3B: homogeneous Q4Q2G321 (983,040 B/exp) */
+    int      t2_is_q2;      /* Stack 3A: mixed-tier T1=Q3_g64 + T2/T3=Q2_g32 */
+    int      t2_fd_normal;  /* secondary backing fd for T2/T3 when t2_is_q2 */
+    int      t2_fd_direct;
+    size_t   t2_stride;     /* Q4_Q2_SLAB_BYTES when t2_is_q2, else expert_stride */
+    uint64_t t2_data_off;   /* Q4_Q2_HDR_BYTES when t2_is_q2, else file_data_off */
+    size_t   expert_stride; /* Q4_EXPERT_STRIDE (1,769,472), Q4_EXL3_SLAB_BYTES (1,196,032), Q4_Q3_SLAB_BYTES (1,376,256), or Q4_Q2_SLAB_BYTES (983,040) */
+    uint64_t file_data_off; /* 0 for raw Q4 experts, 4096 for Q4EXL301 / Q4Q3G641 / Q4Q2G321 */
     uint64_t seen_in_step[Q4_LAYERS][4]; /* 1.28 KB bitmap: at most 1 W-TinyLFU touch per (layer, exp) across loop passes */
     uint8_t *direct_bounce[Q4_TOP_K]; /* 8 dedicated 4KB-aligned bounce buffers (sized to expert_stride) */
     int moecore_loaded;
@@ -1710,6 +1717,15 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
                 HEXA_LOG("[Q3_g64] Detected Q4Q3G641 v%u (%ux%u, stride=%zu B, data_off=%llu B)",
                          hdr[0], hdr[1], hdr[2], ec->expert_stride, (unsigned long long)ec->file_data_off);
             }
+        } else if (pread(ec->fd_normal, magic8, 8, 0) == 8 && memcmp(magic8, Q4_Q2_MAGIC, 8) == 0) {
+            uint32_t hdr[6];
+            if (pread(ec->fd_normal, hdr, sizeof(hdr), 8) == (ssize_t)sizeof(hdr)) {
+                ec->is_q2 = 1;
+                ec->expert_stride = (size_t)hdr[3];
+                ec->file_data_off = Q4_Q2_HDR_BYTES;
+                HEXA_LOG("[Q2_g32] Detected Q4Q2G321 v%u (%ux%u, stride=%zu B, data_off=%llu B)",
+                         hdr[0], hdr[1], hdr[2], ec->expert_stride, (unsigned long long)ec->file_data_off);
+            }
         }
     }
 #ifdef O_DIRECT
@@ -1717,6 +1733,10 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
 #else
     ec->fd_direct = -1;
 #endif
+    ec->t2_fd_normal = ec->fd_normal;
+    ec->t2_fd_direct = ec->fd_direct;
+    ec->t2_stride    = ec->expert_stride;
+    ec->t2_data_off  = ec->file_data_off;
     ec->key_to_slot = (int32_t *)malloc(Q4_LAYERS * Q4_N_EXPERTS * sizeof(int32_t));
     for (int i = 0; i < Q4_LAYERS * Q4_N_EXPERTS; i++) ec->key_to_slot[i] = -1;
     ec->key_freq = (uint8_t *)calloc(Q4_LAYERS * Q4_N_EXPERTS, 1);
@@ -1800,10 +1820,37 @@ static int expert_cache_init(expert_cache_t *ec, const char *path, int cache_mb
 /* Attach Elastic Tier-2 64-bit Host-RAM expert cache:
  * Per-slot 4KB-aligned posix_memalign enables O(1) zero-copy pointer swapping with g_spec_buf[],
  * zero internal 64 MiB chunk waste (+7 extra slots per 512 MiB), and clean munmap on shrink/unload. */
+static int expert_cache_attach_t2_q2(expert_cache_t *ec, const char *q2_path) {
+    if (!ec || !q2_path || !q2_path[0]) return -1;
+    int fd_n = open(q2_path, O_RDONLY);
+    if (fd_n < 0) return -2;
+    uint8_t magic8[8] = {0};
+    uint32_t hdr[6] = {0};
+    if (pread(fd_n, magic8, 8, 0) != 8 || memcmp(magic8, Q4_Q2_MAGIC, 8) != 0 ||
+        pread(fd_n, hdr, sizeof(hdr), 8) != (ssize_t)sizeof(hdr)) {
+        close(fd_n);
+        return -3;
+    }
+#ifdef O_DIRECT
+    int fd_d = open(q2_path, O_RDONLY | O_DIRECT);
+#else
+    int fd_d = -1;
+#endif
+    ec->t2_is_q2     = 1;
+    ec->t2_fd_normal = fd_n;
+    ec->t2_fd_direct = fd_d;
+    ec->t2_stride    = (size_t)hdr[3];
+    ec->t2_data_off  = Q4_Q2_HDR_BYTES;
+    HEXA_LOG("[STACK-3A] Attached mixed-tier T2/T3 Q2_g32: %s (stride=%zu B, T1=%s)",
+             q2_path, ec->t2_stride, ec->is_q3 ? "Q3_g64" : (ec->is_q2 ? "Q2_g32" : "Q4_g64"));
+    return 0;
+}
+
 static void expert_cache_attach_tier2(expert_cache_t *ec, int max_t2_mb, int min_avail_mb) {
     if (!ec || !ec->npu_backed || !ec->slots || max_t2_mb < 64) return;
+    const size_t t2_stride = ec->t2_stride ? ec->t2_stride : ec->expert_stride;
     const size_t chunk_sz = 64ULL * 1024ULL * 1024ULL;
-    const int per_chunk = (int)(chunk_sz / ec->expert_stride); /* 37 (Q4) or 56 (EXL3) slots per ~64 MiB group */
+    const int per_chunk = (int)(chunk_sz / t2_stride); /* 37 (Q4), 48 (Q3), 56 (EXL3), or 68 (Q2_g32) slots per ~64 MiB */
     long init_avail = get_mem_avail_mb();
     int added_mb = 0, added_slots = 0;
     while (added_mb + 62 <= max_t2_mb && ec->n_t2_chunks < Q4_MAX_T2_CHUNKS &&
@@ -1816,7 +1863,7 @@ static void expert_cache_attach_tier2(expert_cache_t *ec, int max_t2_mb, int min
         int got = 0;
         for (int s = 0; s < per_chunk; s++) {
             uint8_t *slot_buf = NULL;
-            if (posix_memalign((void **)&slot_buf, 4096, ec->expert_stride) != 0 || !slot_buf) break;
+            if (posix_memalign((void **)&slot_buf, 4096, t2_stride) != 0 || !slot_buf) break;
             int idx = ec->n_slots++;
             ec->slots[idx] = (slot_loc_t){ slot_buf, 0u, -1, 0u };
             ec->slot_key[idx] = -1;
@@ -1826,7 +1873,7 @@ static void expert_cache_attach_tier2(expert_cache_t *ec, int max_t2_mb, int min
         }
         if (got == 0) { ec->n_t2_chunks--; break; }
         ec->t2_chunk_slots[ci] = got;
-        added_mb += (int)(((size_t)got * ec->expert_stride) / (1024ULL * 1024ULL));
+        added_mb += (int)(((size_t)got * t2_stride) / (1024ULL * 1024ULL));
         added_slots += got;
         if (got < per_chunk) break;
     }
@@ -2836,7 +2883,8 @@ static void npu_run_moe_batch_submit_ex(npu_ctx_t *npu, int B, int n_exp,
     memcpy(npu->io_buf + desc_off, exps, d_bytes);
 
     q4_npu_cmd_t cmd; memset(&cmd, 0, sizeof(cmd));
-    cmd.moe_b.op       = (exp_fmt == 2) ? Q4_OP_MOE_Q3_BATCH
+    cmd.moe_b.op       = (exp_fmt == 3) ? Q4_OP_MOE_Q2_BATCH
+                       : (exp_fmt == 2) ? Q4_OP_MOE_Q3_BATCH
                        : (exp_fmt == 1) ? Q4_OP_MOE_EXL3_BATCH
                                         : Q4_OP_MOE_Q4_BATCH;
     cmd.moe_b.batch    = (uint32_t)B;
@@ -5286,6 +5334,13 @@ static int32_t argmax_f(const float *v, int n, float *best_val) {
     return best;
 }
 
+static q4_routing_cfg_t g_cli_routing;
+static int  g_cli_routing_init = 0;
+static char g_cli_ace_path[512] = "";
+static int  g_cli_thinking_budget = 0;
+static char g_cli_dense_overlay[256] = "";
+static char g_cli_experts_t2[512] = "";
+
 #include "qwen4_batch.h"
 #include "qwen4_vision.h"
 #include "qwen4_mtp.h"
@@ -5331,6 +5386,7 @@ int main(int argc, char **argv) {
     const char *ace_path = NULL;
     int cli_thinking_budget = 0;
     const char *dense_overlay_name = NULL;
+    const char *experts_t2_path = NULL;
     int npu_hc = 1;
     int npu_gemm_out = 1;
     float mtp_margin = 0.40f;
@@ -5427,6 +5483,7 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--evict-prob") == 0 && i + 1 < argc) cli_routing.evict_prob_thresh = (float)atof(argv[++i]);
         else if (strcmp(argv[i], "--evict-miss") == 0 && i + 1 < argc) cli_routing.evict_miss_thresh = atoi(argv[++i]);
         else if (strcmp(argv[i], "--dense-overlay") == 0 && i + 1 < argc) dense_overlay_name = argv[++i];
+        else if (strcmp(argv[i], "--experts-t2") == 0 && i + 1 < argc) experts_t2_path = argv[++i];
         else if (strcmp(argv[i], "--thinking-budget") == 0 && i + 1 < argc) cli_thinking_budget = atoi(argv[++i]);
         else if (strcmp(argv[i], "--router-trace") == 0 && i + 1 < argc) {
             if (g_router_trace_fp) fclose(g_router_trace_fp);
@@ -5571,6 +5628,12 @@ int main(int argc, char **argv) {
     q4_pin_perf_cores_if_enabled();
 
     if (serve_port > 0) {
+        g_cli_routing = cli_routing;
+        g_cli_routing_init = 1;
+        g_cli_thinking_budget = cli_thinking_budget;
+        if (ace_path) snprintf(g_cli_ace_path, sizeof(g_cli_ace_path), "%s", ace_path);
+        if (dense_overlay_name) snprintf(g_cli_dense_overlay, sizeof(g_cli_dense_overlay), "%s", dense_overlay_name);
+        if (experts_t2_path) snprintf(g_cli_experts_t2, sizeof(g_cli_experts_t2), "%s", experts_t2_path);
         int srv_df2 = (use_dflash2 == -1) ? 0 : 1;
         return run_http_server_cfg(serve_port, dir, dense_name, dir, nthreads, cache_mb, max_seq,
                                    use_npu, npu_moe_only, 0, t2_mb, verify_m, srv_df2, npu_hc, npu_gemm_out);
@@ -5727,6 +5790,11 @@ int main(int argc, char **argv) {
             m.csv_verify = use_csv_verify;
             fprintf(stderr, "[CSV-DECODE] Loaded %s (V=%d, D=%d, C=%d, eps=%.5f, verify=%d)\n",
                     cpath, m.csv.vocab_n, m.csv.dim, m.csv.n_clusters, m.csv.eps_acc, m.csv_verify);
+        }
+    }
+    if (experts_t2_path && experts_t2_path[0]) {
+        if (expert_cache_attach_t2_q2(&m.experts, experts_t2_path) != 0) {
+            fprintf(stderr, "WARN: --experts-t2 failed to attach %s\n", experts_t2_path);
         }
     }
     expert_cache_attach_tier2(&m.experts, t2_mb, 620);

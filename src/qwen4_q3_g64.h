@@ -321,6 +321,7 @@ static inline void q4_q3_proj_batch_cpu(
     }
 #else
     (void)w_lo2; (void)w_hi1;
+    const int ng = K >> 6;
     for (int t = 0; t < B; t++) {
         const float *xt = x + (size_t)t * (size_t)K;
         float *yt = y + (size_t)t * (size_t)M;

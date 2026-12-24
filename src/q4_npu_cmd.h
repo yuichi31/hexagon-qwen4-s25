@@ -31,11 +31,13 @@ enum q4_npu_op {
     Q4_OP_MOE_EXL3_BATCH    = 16, /* Phase 3 Profile A-3b: Batched EXL3-MCG3 3.00b Tier-1 HIT MoE (B=1..6) */
     Q4_OP_MOE_Q3_BATCH      = 17, /* Linear Planar Q3_g64 MSE Tier-1 HIT MoE (B=1..6), optional Q4 sh_exp via Q4_MOE_EXP_IS_Q4 */
     Q4_OP_SET_POWER         = 18, /* Dynamic power mode: cmd.gemv.in_dim = 1 (MAX/TURBO) or 0 (NOM/IDLE) */
+    Q4_OP_MOE_Q2_BATCH      = 19, /* Stack 3B: Linear Planar Q2_g32 W2-SEQ Tier-1 HIT MoE (B=1..6), optional Q4 sh_exp */
     Q4_OP_STOP              = 99
 };
 
 #define Q4_EXL3_SLAB_BYTES 1196032u
 #define Q4_Q3_SLAB_BYTES   1376256u
+#define Q4_Q2_SLAB_BYTES   983040u
 #define Q4_MOE_EXP_IS_Q4   (1u << 31) /* In Q4_OP_MOE_Q3_BATCH, marks an entry (e.g. shared_expert) as Q4_g64 */
 
 #define Q4_GEMM_L_MAX_B 64

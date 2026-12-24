@@ -116,4 +116,26 @@ Locked **`--io-threads 6`** (+29% over `QD=4`, +10% over `QD=3` under 4T DRAM co
 - Soak summary: `min1=6.29 tok/s`, `steady=4.65 tok/s` (`throttle_drop=26.0%`, down from M1's `33.4%`), `chat_avg=4.79`, `code_avg=4.83`, **`moe_iow_ms=14.2–19.6 ms`** steady (single `39.0 ms` spike at turn 12; ~40% lower than M1's `20.9–29.8 ms`), `end_cache_hit=89.9%`, `max_temp_c=70.6°C`, `peak_vmrss_mb=3,491 MB`, `min_mem_avail_mb=956 MB`, `max_kvswap_pages=0`.
 - **Stack 1 Exit Gate note:** `eval_quality_gate.py` passed `probe (72 km/h, 112 tok)`, `m01 (888)`, and `m02 (121)` before `R5CY204B9GB` disconnected from ADB. Full exit gate re-run queued for device reconnect.
 
+---
+
+## Offline Build & Host Verification Readiness (Stack 2 & Stack 3)
+
+Built and host-verified while `R5CY204B9GB` is disconnected. One clean git branch per stack per Rev 5.0 §6:
+
+| Branch | Commit | Key Deliverables | Build / Spill Check | Host Verification |
+| :--- | :---: | :--- | :---: | :--- |
+| `feat/stack1-hw-ceiling` | `d2301e7` | M1 + M2 + M3 (`Q4_OP_SET_POWER`, 6-core fused GDN conv1d, `Q4_FAQ_NPU_PCT=100`, ablation, 10m soak) | `HVX_VMEM_R29 = 88` (`185,928 B`) | Live S25+ soak saved (`m3_thermal_soak.json`); exit gate queued |
+| `feat/stack2-cecar-ace-swift` | `4b512da` | M4 (`gen_ace_table.py`, `qwen4_routing.h`, `CECAR`/`PSR` + `ACE` 80 KiB + `Eq. 4` + `MoE-Spec` + `EVICT`) + M5 (`pack_swift_dense.py`, `--dense-overlay`, `max_thinking_tokens` / `--thinking-budget`) | `HVX_VMEM_R29 = 88` (`185,928 B`), `qwen4_android` (`636,200 B`) | `gen_ace_table.py --self-test` PASS (`81,984 B`); `pack_swift_dense.py --self-test` PASS (`alpha <= 1.15`); `test_routing_m4.exe` ALL PASS (`router_trace.bin` `MoE-Spec`: `hit 58.41% → 67.21%`, **`-28.1%` cold misses**) |
+| `feat/stack3-planar-q2` | *(pending commit)* | M6 (`qwen4_q2_g32.h` `Q4Q2G321` `W2-SEQ` `983,040 B/exp`, `pack_q2_from_q4.c`, `test_q2_golden.c`, `Q4_OP_MOE_Q2_BATCH = 19` in `qwen4_skel.c`, `--experts-t2` mixed-tier 3A, `--serve` flag propagation) | **`HVX_VMEM_R29 = 90 <= 91`** (`198,440 B`), `qwen4_android` (`643,752 B`), `libhexa_engine.so` (`643,320 B`) | `test_q2_golden.exe --self-test` PASS (`B=1/3/6`, `cos=0.99994`, `SQNR=39.3 dB`); `pack_q2_from_q4.exe` & ARM64 NEON `test_q2_golden_arm64` compiled cleanly |
+
+### On-Device Resume Checklist (Once `R5CY204B9GB` Reconnects)
+1. **Finish Stack 1 (M3) Exit Gate:** Re-run `python tests/eval_quality_gate.py --baseline results/baseline_quality_gate.json --out results/m3_quality_gate.json` (with `thermal_prep.ps1 enable` during the run, `restore` in `finally`).
+2. **Generate `qwen4_ace.bin` & Benchmark Stack 2 (M4):**
+   - Run `scripts/gen_ace_table.py --experts <qwen4_experts_q3.bin> --dense <qwen4_dense_q4.bin> --out packed/qwen4_ace.bin` and push to `/data/local/tmp/qwen4/`.
+   - Deploy `feat/stack2-cecar-ace-swift` (or `feat/stack3-planar-q2`) binary & launch with `--cecar --cecar-tau 2 --ace /data/local/tmp/qwen4/qwen4_ace.bin --spec-tail-ram-only --max-ufs-miss 2 --evict`.
+   - Run `eval_quality_gate.py` + 10-min `thermal_soak.py` (`--duration-min 10`).
+3. **Optional M5 (`Swift-Qwen4`):** Download `ukisai/Swift-Qwen4-35B-A3B` shards, run `scripts/pack_swift_dense.py --alpha 1.0`, push `qwen4_dense_swift_q4.bin`, launch with `--dense-overlay qwen4_dense_swift_q4.bin --thinking-budget 512`.
+4. **Stack 3A → 3B (`Q2_g32`):** Run `pack_q2_from_q4` on `qwen4_experts_q3.bin` → `qwen4_experts_q2.bin` (`~9.38 GiB`), test **Stage 3A** (`--experts qwen4_experts_q3.bin --experts-t2 /data/local/tmp/qwen4/qwen4_experts_q2.bin`) first with `eval_quality_gate.py`, then **Stage 3B** (`--experts qwen4_experts_q2.bin` using `Q4_OP_MOE_Q2_BATCH`).
+
+
 

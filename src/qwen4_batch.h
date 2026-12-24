@@ -4532,7 +4532,9 @@ static void moe_compute_one_uniq_ex(const uniq_exp_t *ue, const uint8_t *ep,
         memcpy(x_sub + (size_t)k * Q4_D, x_all + (size_t)bi * Q4_D, Q4_D * sizeof(float));
         xq_sub[k] = xqs[bi];
     }
-    if (exp_fmt == 2) {
+    if (exp_fmt == 3) {
+        q4_q2_expert_batch_cpu(ep, x_sub, nt_e, yd_all);
+    } else if (exp_fmt == 2) {
         q4_q3_expert_batch_cpu(ep, x_sub, nt_e, yd_all);
     } else if (exp_fmt == 1) {
         q4_exl3_expert_batch_cpu(ep, x_sub, nt_e, yd_all);
@@ -4687,10 +4689,13 @@ static void spec_pure_io_worker(int tid, int nt, void *vctx) {
     (void)tid; (void)nt;
     f2a_spec_io_t *s = (f2a_spec_io_t *)vctx;
     expert_cache_t *ec = s->ec;
-    int fd = (ec->fd_direct >= 0) ? ec->fd_direct : ec->fd_normal;
+    int fd = (ec->t2_fd_direct >= 0) ? ec->t2_fd_direct : ec->t2_fd_normal;
+    int fd_fb = ec->t2_fd_normal;
+    const size_t io_stride = ec->t2_stride ? ec->t2_stride : ec->expert_stride;
+    const uint64_t io_off0 = ec->t2_data_off;
 
     const int parts = expert_read_parts(s->n_cand);
-    const size_t part_sz = ec->expert_stride / (size_t)parts;
+    const size_t part_sz = io_stride / (size_t)parts;
     const int total_jobs = s->n_cand * parts;
     for (;;) {
         if (atomic_load_explicit(&s->cancel, memory_order_relaxed)) break;
@@ -4699,16 +4704,16 @@ static void spec_pure_io_worker(int tid, int nt, void *vctx) {
         int j = job / parts;
         size_t part_off = (size_t)(job % parts) * part_sz;
         int key = s->layer * Q4_N_EXPERTS + s->exp_ids[j];
-        off_t off = (off_t)ec->file_data_off + (off_t)key * (off_t)ec->expert_stride + (off_t)part_off;
+        off_t off = (off_t)io_off0 + (off_t)key * (off_t)io_stride + (off_t)part_off;
         uint8_t *rd = g_spec_buf[j] + part_off;
         size_t done = 0;
         while (done < part_sz) {
             ssize_t r = pread(fd, rd + done, part_sz - done, off + (off_t)done);
             if (r <= 0) {
-                if (ec->fd_normal >= 0 && fd != ec->fd_normal) {
+                if (fd_fb >= 0 && fd != fd_fb) {
                     done = 0;
                     while (done < part_sz) {
-                        ssize_t r2 = pread(ec->fd_normal, rd + done, part_sz - done, off + (off_t)done);
+                        ssize_t r2 = pread(fd_fb, rd + done, part_sz - done, off + (off_t)done);
                         if (r2 <= 0) { fprintf(stderr, "FATAL: spec expert pread errno=%d\n", errno); exit(1); }
                         done += (size_t)r2;
                     }
@@ -4833,10 +4838,13 @@ static void batch_miss_pure_io_worker(int tid, int nt, void *vctx) {
     (void)tid; (void)nt;
     f1a_pure_io_t *w = (f1a_pure_io_t *)vctx;
     expert_cache_t *ec = w->ec;
-    int fd = (ec->fd_direct >= 0) ? ec->fd_direct : ec->fd_normal;
+    int fd = (ec->t2_fd_direct >= 0) ? ec->t2_fd_direct : ec->t2_fd_normal;
+    int fd_fb = ec->t2_fd_normal;
+    const size_t io_stride = ec->t2_stride ? ec->t2_stride : ec->expert_stride;
+    const uint64_t io_off0 = ec->t2_data_off;
 
     const int parts = expert_read_parts(w->n_indices);
-    const size_t part_sz = ec->expert_stride / (size_t)parts;
+    const size_t part_sz = io_stride / (size_t)parts;
     const int total_jobs = w->n_indices * parts;
     for (;;) {
         int job = atomic_fetch_add_explicit(&w->next_io, 1, memory_order_relaxed);
@@ -4845,17 +4853,17 @@ static void batch_miss_pure_io_worker(int tid, int nt, void *vctx) {
         size_t part_off = (size_t)(job % parts) * part_sz;
         const uniq_exp_t *ue = &w->uexps[w->indices[j]];
         int key = w->layer * Q4_N_EXPERTS + ue->exp_id;
-        off_t off = (off_t)ec->file_data_off + (off_t)key * (off_t)ec->expert_stride + (off_t)part_off;
+        off_t off = (off_t)io_off0 + (off_t)key * (off_t)io_stride + (off_t)part_off;
         uint8_t *rd = w->miss_ptrs[j] + part_off;
 
         size_t done = 0;
         while (done < part_sz) {
             ssize_t r = pread(fd, rd + done, part_sz - done, off + (off_t)done);
             if (r <= 0) {
-                if (ec->fd_normal >= 0 && fd != ec->fd_normal) {
+                if (fd_fb >= 0 && fd != fd_fb) {
                     done = 0;
                     while (done < part_sz) {
-                        ssize_t r2 = pread(ec->fd_normal, rd + done, part_sz - done, off + (off_t)done);
+                        ssize_t r2 = pread(fd_fb, rd + done, part_sz - done, off + (off_t)done);
                         if (r2 <= 0) { fprintf(stderr, "FATAL: batch expert pread errno=%d\n", errno); exit(1); }
                         done += (size_t)r2;
                     }
@@ -4906,9 +4914,10 @@ static void f1a_cpu_moe_worker(int tid, int nt, void *vctx) {
         int j = atomic_fetch_add_explicit(&w->next_t2, 1, memory_order_relaxed);
         if (j >= w->n_t2) break;
         const uniq_exp_t *ue = &w->t2_exps[j];
+        int t1_fmt = w->io->ec->is_q2 ? 3 : (w->io->ec->is_q3 ? 2 : (w->io->ec->is_exl3 ? 1 : 0));
+        int e_fmt = (ue->cache_slot >= 0 && ue->cache_slot < w->io->ec->n_tier1) ? t1_fmt : (w->io->ec->t2_is_q2 ? 3 : t1_fmt);
         moe_compute_one_uniq_ex(ue, ue->host_ptr, w->x_all, w->xqs,
-                                x_sub, xq_sub, fg_all, fu_all, xq_h, yd_all, y_rank, B,
-                                w->io->ec->is_q3 ? 2 : (w->io->ec->is_exl3 ? 1 : 0));
+                                x_sub, xq_sub, fg_all, fu_all, xq_h, yd_all, y_rank, B, e_fmt);
     }
 
     /* 2. Drain remaining UFS misses immediately as io_pool signals remaining[j]==0 */
@@ -4930,9 +4939,9 @@ static void f1a_cpu_moe_worker(int tid, int nt, void *vctx) {
                 if (tid == 0 && wait_start > 0.0) { w->t0_io_wait_s += now_s() - wait_start; wait_start = 0.0; }
                 idle_spins = 0;
                 const uniq_exp_t *ue = &w->uexps[w->miss_indices[picked]];
+                int m_fmt = w->io->ec->t2_is_q2 ? 3 : (w->io->ec->is_q2 ? 3 : (w->io->ec->is_q3 ? 2 : (w->io->ec->is_exl3 ? 1 : 0)));
                 moe_compute_one_uniq_ex(ue, w->miss_ptrs[picked], w->x_all, w->xqs,
-                                        x_sub, xq_sub, fg_all, fu_all, xq_h, yd_all, y_rank, B,
-                                        w->io->ec->is_q3 ? 2 : (w->io->ec->is_exl3 ? 1 : 0));
+                                        x_sub, xq_sub, fg_all, fu_all, xq_h, yd_all, y_rank, B, m_fmt);
                 atomic_fetch_add_explicit(&w->miss_done, 1, memory_order_release);
             } else {
                 if (tid == 0 && wait_start == 0.0) wait_start = now_s();
@@ -5381,7 +5390,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
     }
 
     /* 2c. Hot Tier-2 -> Tier-1 Promotion in Phase-2 (cf >= 3, hysteresis +2, max 2/layer, read-read race-free!) */
-    if (has_t2 && n_t2_promo > 0 && pinned) {
+    if (has_t2 && !ec->t2_is_q2 && n_t2_promo > 0 && pinned) {
         for (int pi = 0; pi < n_t2_promo && g_batch_dcopy.n_copies < Q4_DCOPY_MAX; pi++) {
             int u = t2_promo_u[pi];
             int s2 = uexps[u].cache_slot;
@@ -5461,7 +5470,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
         slot_loc_t npu_locs[Q4_MOE_BATCH_MAX_EXP];
         uint8_t    npu_dirty[Q4_MOE_BATCH_MAX_EXP];
         int        n_npu = 0, n_npu_pairs = 0, n_dirty_tx = 0;
-        const int  npu_exp_fmt = ec->is_q3 ? 2 : ((ec->is_exl3 && s_exl3_npu) ? 1 : 0);
+        const int  npu_exp_fmt = ec->is_q2 ? 3 : (ec->is_q3 ? 2 : ((ec->is_exl3 && s_exl3_npu) ? 1 : 0));
 
         if (npu_exp_fmt != 1 && sh_can_npu) {
             double ts_g0 = now_s();
@@ -5472,7 +5481,7 @@ static void run_moe_mlp_batch(q4_model_t *m, int l, const float *x_all, int B, f
             q4_moe_batch_exp_t me;
             memset(&me, 0, sizeof(me));
             me.exp_va   = lw->sh_exp_va;
-            me.tok_mask = ((1u << B) - 1u) | (npu_exp_fmt == 2 ? Q4_MOE_EXP_IS_Q4 : 0u);
+            me.tok_mask = ((1u << B) - 1u) | ((npu_exp_fmt == 2 || npu_exp_fmt == 3) ? Q4_MOE_EXP_IS_Q4 : 0u);
             for (int b = 0; b < B; b++) me.w[b] = sigmoid_f(g_sh[b]);
             npu_exps[0]  = me;
             npu_locs[0]  = (slot_loc_t){ NULL, lw->sh_exp_va, -1, 0u };
@@ -5974,7 +5983,7 @@ static void q4_forward_batch_ex(q4_model_t *m, const int32_t *toks, int B,
                     s_sh_ovl = (ev && atoi(ev) == 0) ? 0 : 1;
                 }
                 if (s_sh_ovl && m->npu.enabled && m->npu.dense_npu && m->experts.npu_backed &&
-                    !m->experts.is_q3 && !m->experts.is_exl3 &&
+                    !m->experts.is_q3 && !m->experts.is_q2 && !m->experts.is_exl3 &&
                     m->layers[l].sh_exp_va != 0u && m->layers[l].sh_exp_gate.group_size == 64 &&
                     B >= 2 && B <= 6) {
                     sh_pre_va = m->layers[l].sh_exp_va;
@@ -6767,7 +6776,19 @@ static void macro_moe_worker(int tid, int nt, void *vctx) {
             ep = rd_buf;
         }
 
-        if (ec->is_q3) {
+        if (ec->is_q2 || (ec->t2_is_q2 && !(ue->cache_slot >= 0 && ue->cache_slot < ec->n_tier1))) {
+            for (int t0 = 0; t0 < ue->n_toks; t0 += Q4_Q2_MAX_BATCH) {
+                int nt_e = ue->n_toks - t0;
+                if (nt_e > Q4_Q2_MAX_BATCH) nt_e = Q4_Q2_MAX_BATCH;
+                for (int k = 0; k < nt_e; k++) {
+                    int bi = ue->tok_idx[t0 + k];
+                    memcpy(x_sub + (size_t)k * Q4_D, w->x_all + (size_t)bi * Q4_D, Q4_D * sizeof(float));
+                }
+                q4_q2_expert_batch_cpu(ep, x_sub, nt_e, yd_all);
+                macro_scatter_slabs(w, ue->tok_idx + t0, ue->tok_w + t0, yd_all, nt_e);
+            }
+            continue;
+        } else if (ec->is_q3) {
             for (int t0 = 0; t0 < ue->n_toks; t0 += 6) {
                 int nt_e = ue->n_toks - t0;
                 if (nt_e > 6) nt_e = 6;
@@ -7017,7 +7038,7 @@ static void run_moe_mlp_macro(q4_model_t *m, int l, const float *x_all, int M, f
     int t1_warm_jobs[Q4_N_EXPERTS], n_t1_warm = 0;
     int t1_jobs[Q4_N_EXPERTS],  n_t1_jobs  = 0;
 #ifdef Q4_HAS_HEXAGON_NPU
-    int use_npu_moe = (m->npu.enabled && m->npu.dense_npu && ec->npu_backed && ec->n_tier1 > 0 && !ec->is_exl3 && !ec->is_q3);
+    int use_npu_moe = (m->npu.enabled && m->npu.dense_npu && ec->npu_backed && ec->n_tier1 > 0 && !ec->is_exl3 && !ec->is_q3 && !ec->is_q2);
     if (use_npu_moe && ec->miss_buf && ec->miss_va && M <= Q4_PREFILL_MACRO_HI) {
         deinterleave_qx_ctx_t qc = { xqs, (q4_moe_qx_t *)(ec->miss_buf + Q4_MISS_QX_OFF), M };
         cpu_pool_run(&m->pool, deinterleave_qx_worker, &qc);

@@ -631,7 +631,8 @@ static int srv_ensure_loaded_locked(void) {
      * so we MUST load directly into &g_srv.model (never a stack temp!).
      * g_srv.busy == 1 already protects &g_srv.model from concurrent access. */
     pthread_mutex_unlock(&g_srv.mu);
-    int rc = q4_model_load(&g_srv.model, g_srv.dir, g_srv.dense_name, g_srv.nthreads,
+    const char *load_dense = (g_cli_dense_overlay[0] != 0) ? g_cli_dense_overlay : g_srv.dense_name;
+    int rc = q4_model_load(&g_srv.model, g_srv.dir, load_dense, g_srv.nthreads,
                            g_srv.cache_mb, g_srv.max_seq, g_srv.use_npu, g_srv.npu_moe_only);
     int mtp_rc = -1;
     int df2_rc = -1;
@@ -652,7 +653,23 @@ static int srv_ensure_loaded_locked(void) {
             mtp_rc = q4_mtp_load(&g_srv.mtp, &g_srv.model, g_srv.dir, 434, 2);
         }
         int want_t2 = (g_srv.t2_mb > 0) ? g_srv.t2_mb : (g_srv.standalone_npu ? 2048 : 3328);
+        if (g_cli_experts_t2[0]) {
+            if (expert_cache_attach_t2_q2(&g_srv.model.experts, g_cli_experts_t2) != 0) {
+                HEXA_LOG("[HEXA-SRV] WARN: --experts-t2 failed to attach %s", g_cli_experts_t2);
+            }
+        }
         expert_cache_attach_tier2(&g_srv.model.experts, want_t2, g_srv.standalone_npu ? 950 : 620);
+        if (g_cli_routing_init) g_srv.model.routing = g_cli_routing;
+        g_srv.model.thinking_budget = g_cli_thinking_budget;
+        if (g_srv.model.routing.ace_enable) {
+            char apath[512];
+            if (g_cli_ace_path[0]) snprintf(apath, sizeof(apath), "%s", g_cli_ace_path);
+            else snprintf(apath, sizeof(apath), "%s/qwen4_ace.bin", g_srv.dir);
+            if (q4_ace_load(&g_srv.model.ace, apath) == 0) {
+                HEXA_LOG("[HEXA-SRV] Loaded ACE table %s (thresh=%.3f, min_k=%d)",
+                         apath, g_srv.model.routing.ace_thresh, g_srv.model.routing.ace_min_k);
+            }
+        }
         if (g_moecore_enable) {
             char mpath[512];
             if (g_moecore_path[0]) snprintf(mpath, sizeof(mpath), "%s", g_moecore_path);
