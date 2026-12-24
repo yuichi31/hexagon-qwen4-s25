@@ -32,10 +32,11 @@ switch ($Action) {
         $cmd = "pkill -x qwen4_android 2>/dev/null || true; sleep 0.3; unset LD_LIBRARY_PATH; export ADSP_LIBRARY_PATH='/data/local/tmp;/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp'; setsid nohup /data/local/tmp/qwen4_android --dir /data/local/tmp/qwen4 --dense qwen4_dense_q4.bin$expArg$t2ExpArg$overlayArg$thinkArg --npu --pin-perf-cores --io-threads 6 --spec-p 3 --cache-mb 2048$presetArg$m4Arg --npu-hc --npu-gemm-out --dflash2 --max-seq 131072 --serve 8765 </dev/null >/data/local/tmp/hexa_srv.log 2>&1 &"
         & adb @adbArgs shell $cmd
         Start-Sleep -Seconds 2
+        & adb @adbArgs forward tcp:8765 tcp:8765 | Out-Null
         & adb @adbArgs shell "cat /data/local/tmp/hexa_srv.log"
     }
     'stop' {
-        & adb @adbArgs shell "killall qwen4_android 2>/dev/null || true"
+        & adb @adbArgs shell "/data/local/tmp/curl -sS --max-time 3 -X POST http://127.0.0.1:8765/v1/stop >/dev/null 2>&1 || true; sleep 0.3; pkill -x qwen4_android 2>/dev/null || true"
         Write-Output "Hexa server stopped."
     }
     'status' {
