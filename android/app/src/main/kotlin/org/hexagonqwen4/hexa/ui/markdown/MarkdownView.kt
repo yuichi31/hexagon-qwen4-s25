@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -95,6 +97,7 @@ private fun MdBlockView(block: MdBlock, streaming: Boolean) {
         is MdBlock.ListBlock -> ListView(block, streaming)
         is MdBlock.Table -> TableView(block)
         MdBlock.Rule -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(c.line))
+        is MdBlock.Math -> MathBlock(block.tex)
     }
 }
 
@@ -121,6 +124,7 @@ fun buildInline(src: String, streaming: Boolean, c: HexaColors): AnnotatedString
                         Inline.Style.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
                     }
                 ) { emit(s.children) }
+                is Inline.Math -> withStyle(SpanStyle(fontFamily = FontFamily.Serif)) { append(TexText.toUnicode(s.tex)) }
                 is Inline.Link -> {
                     val url = s.url
                     if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:")) {
@@ -319,4 +323,26 @@ private fun TableGrid(
 private class GridGeometry {
     var widths: IntArray = IntArray(0)
     var heights: IntArray = IntArray(0)
+}
+
+/** Display math, converted to Unicode and centred; long lines scroll sideways instead of wrapping. */
+@Composable
+private fun MathBlock(tex: String) {
+    val c = Hexa.colors
+    val text = remember(tex) { TexText.toUnicode(tex) }
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.surface),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(
+            text,
+            style = HexaType.body.copy(fontFamily = FontFamily.Serif, fontSize = 18.sp, lineHeight = 28.sp),
+            color = c.ink,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            softWrap = false,
+            modifier = Modifier.semantics { contentDescription = "Equation: $text" },
+        )
+        }
+    }
 }

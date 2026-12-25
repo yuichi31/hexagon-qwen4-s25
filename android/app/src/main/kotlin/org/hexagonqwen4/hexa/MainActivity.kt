@@ -49,7 +49,8 @@ class MainActivity : ComponentActivity() {
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        handleIntent(intent)
+        // After the system recreates the activity it redelivers the launch intent; it was handled already.
+        if (savedInstanceState == null) handleIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -59,9 +60,29 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        if (intent.getBooleanExtra(EXTRA_START_MODEL, false)) {
+        // Static launcher shortcuts carry their extras as strings.
+        fun flag(name: String) = intent.getBooleanExtra(name, false) || intent.getStringExtra(name) == "true"
+        if (flag(EXTRA_START_MODEL)) {
             intent.removeExtra(EXTRA_START_MODEL)
             vm.startModel()
+        }
+        when (intent.action) {
+            ACTION_NEW_CHAT -> {
+                vm.startFromShortcut(intent.getStringExtra(EXTRA_SKILL), flag(EXTRA_VOICE))
+                intent.action = Intent.ACTION_MAIN
+            }
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val stream = if (android.os.Build.VERSION.SDK_INT >= 33)
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                else intent.getParcelableExtra(Intent.EXTRA_STREAM) as? android.net.Uri
+                vm.receiveShare(
+                    intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+                    intent.getStringExtra(Intent.EXTRA_SUBJECT),
+                    stream,
+                )
+                intent.action = Intent.ACTION_MAIN // don't re-import on rotation or recreate
+            }
         }
         intent.getStringExtra(EXTRA_SESSION)?.let { sid ->
             intent.removeExtra(EXTRA_SESSION)
@@ -84,5 +105,8 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_START_MODEL = "start_model"
         const val EXTRA_SESSION = "session_id"
+        const val ACTION_NEW_CHAT = "org.hexagonqwen4.hexa.NEW_CHAT"
+        const val EXTRA_SKILL = "skill"
+        const val EXTRA_VOICE = "voice"
     }
 }

@@ -63,6 +63,14 @@ enum class Sampling(val label: String, val temp: Float) {
  * App preferences, kept in the same "hexa_prefs" file (and keys) the old UI used so an in-place
  * upgrade keeps your choices.
  */
+/** Chat text size, applied on top of the phone's own font size. */
+enum class TextSize(val key: String, val label: String, val scale: Float) {
+    Small("s", "Small", 0.9f), Default("m", "Default", 1.0f), Large("l", "Large", 1.12f), Larger("xl", "Larger", 1.25f);
+    companion object {
+        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: Default
+    }
+}
+
 class Prefs(context: Context) {
     private val sp: SharedPreferences = context.getSharedPreferences("hexa_prefs", Context.MODE_PRIVATE)
 
@@ -105,6 +113,26 @@ class Prefs(context: Context) {
         if (text.isBlank()) e.remove(sid) else e.putString(sid, text.take(20_000))
         e.apply()
     }
+
+    private val _textSize = MutableStateFlow(TextSize.of(sp.getString("text_size", null)))
+    val textSize: StateFlow<TextSize> = _textSize.asStateFlow()
+    fun setTextSize(v: TextSize) { _textSize.value = v; sp.edit().putString("text_size", v.key).apply() }
+
+    /** Pinned chats stay at the top of the list. */
+    private val _pinned = MutableStateFlow(sp.getStringSet("pinned", emptySet())!!.toSet())
+    val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()
+    fun setPinned(id: String, on: Boolean) {
+        val next = if (on) _pinned.value + id else _pinned.value - id
+        _pinned.value = next
+        sp.edit().putStringSet("pinned", HashSet(next)).apply()
+    }
+
+    /** Last app version whose "What's new" was shown; 0 on a fresh install. */
+    var seenWhatsNew: Int
+        get() = sp.getInt("whats_new_seen", 0)
+        set(v) { sp.edit().putInt("whats_new_seen", v).apply() }
+    /** True once any chat was ever sent, so a brand-new install skips the update notes. */
+    val hasHistory: Boolean get() = sp.contains("last_session")
 
     fun setReasoning(v: Reasoning) { _reasoning.value = v; sp.edit().putString("reasoning", v.key).putBoolean("think", v.think).apply() }
     fun setSampling(v: Sampling) { _sampling.value = v; sp.edit().putFloat("temp", v.temp).apply() }

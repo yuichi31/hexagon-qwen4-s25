@@ -46,6 +46,14 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StopCircle
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -179,17 +187,29 @@ private fun DocChip(name: String) {
 
 // --------------------------------------------------------------------------------- assistant
 
+/** Everything a reply's action row can do; built once per screen so items stay skippable. */
+@Immutable
+class MessageActions(
+    val onRegenerate: () -> Unit = {},
+    val onEdit: () -> Unit = {},
+    val onContinue: () -> Unit = {},
+    val onSpeak: (ChatMessage) -> Unit = {},
+    val onShare: (String) -> Unit = {},
+    val onDetails: (ChatMessage) -> Unit = {},
+)
+
 @Composable
 fun AssistantBlock(
     msg: ChatMessage,
     isLast: Boolean,
     canRegenerate: Boolean,
-    onRegenerate: () -> Unit,
-    onEdit: () -> Unit,
+    actions: MessageActions,
+    speaking: Boolean = false,
 ) {
     val c = Hexa.colors
     val clipboard = LocalClipboardManager.current
     var copied by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
     Column(Modifier.fillMaxWidth()) {
         if (msg.plan.isNotEmpty()) { PlanCard(msg.plan, live = false); Spacer(Modifier.height(10.dp)) }
@@ -202,7 +222,12 @@ fun AssistantBlock(
         }
         if (msg.error != null) {
             Spacer(Modifier.height(if (msg.text.isEmpty()) 0.dp else 10.dp))
-            ErrorNote(msg.error, onRetry = if (isLast) onRegenerate else null)
+            ErrorNote(msg.error, onRetry = if (isLast) actions.onRegenerate else null)
+        }
+        // A reply you stopped can carry on: the engine still holds what it wrote so far.
+        if (isLast && canRegenerate && msg.stopped && msg.error == null && (msg.text.isNotEmpty() || msg.think.isNotEmpty())) {
+            Spacer(Modifier.height(10.dp))
+            ContinueChip(actions.onContinue)
         }
         if (msg.error == null) {
             Row(
@@ -216,17 +241,113 @@ fun AssistantBlock(
                         onClick = { clipboard.setText(AnnotatedString(msg.text)); copied = true },
                         tint = if (copied) c.stateWarm else c.inkMuted, iconSize = 20.dp,
                     )
+                    HexaIconButton(
+                        if (speaking) Icons.Outlined.StopCircle else Icons.AutoMirrored.Outlined.VolumeUp,
+                        if (speaking) "Stop reading" else "Read aloud",
+                        onClick = { actions.onSpeak(msg) },
+                        tint = if (speaking) c.ink else c.inkMuted, iconSize = 20.dp,
+                    )
                 }
                 if (isLast && canRegenerate) {
-                    HexaIconButton(Icons.Outlined.Refresh, "Regenerate reply", onRegenerate, tint = c.inkMuted, iconSize = 20.dp)
-                    HexaIconButton(Icons.Outlined.Edit, "Edit prompt and resend", onEdit, tint = c.inkMuted, iconSize = 20.dp)
+                    HexaIconButton(Icons.Outlined.Refresh, "Regenerate reply", actions.onRegenerate, tint = c.inkMuted, iconSize = 20.dp)
+                    HexaIconButton(Icons.Outlined.Edit, "Edit prompt and resend", actions.onEdit, tint = c.inkMuted, iconSize = 20.dp)
+                }
+                Box {
+                    HexaIconButton(Icons.Outlined.MoreHoriz, "More options", { more = true }, tint = c.inkMuted, iconSize = 20.dp)
+                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                        if (msg.text.isNotEmpty()) DropdownMenuItem(
+                            text = { Text("Share") },
+                            leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                            onClick = { more = false; actions.onShare(msg.text) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Details") },
+                            leadingIcon = { Icon(Icons.Outlined.Info, null) },
+                            onClick = { more = false; actions.onDetails(msg) },
+                        )
+                    }
                 }
                 Spacer(Modifier.weight(1f))
                 val stats = statsLine(msg)
-                if (stats.isNotEmpty()) Text(stats, style = HexaType.caption, color = c.inkFaint, modifier = Modifier.padding(end = 0.dp))
+                if (stats.isNotEmpty()) {
+                    // Full figures when they fit, decode speed alone on narrow phones; tap for everything.
+                    var compact by remember(stats) { mutableStateOf(false) }
+                    Text(
+                        if (compact) shortStats(msg) else stats,
+                        style = HexaType.caption, color = c.inkFaint, maxLines = 1, softWrap = false,
+                        textAlign = TextAlign.End,
+                        onTextLayout = { if (it.hasVisualOverflow && !compact) compact = true },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClickLabel = "Show reply details") { actions.onDetails(msg) }
+                            .padding(horizontal = 4.dp, vertical = 12.dp),
+                    )
+                }
             }
         }
     }
+}
+
+@Composable
+private fun ContinueChip(onClick: () -> Unit) {
+    val c = Hexa.colors
+    Row(
+        Modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .border(1.dp, c.line, RoundedCornerShape(22.dp))
+            .clickable(onClickLabel = "Continue the reply", onClick = onClick)
+            .padding(start = 12.dp, end = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Outlined.PlayArrow, null, tint = c.ink, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Continue", style = HexaType.label, color = c.ink)
+    }
+}
+
+private fun shortStats(m: ChatMessage): String =
+    if (m.tokS > 0.05) String.format(Locale.US, "%.1f t/s", m.tokS) else statsLine(m)
+
+/** Everything we know about how a reply was made. */
+@Composable
+fun ReplyDetailsDialog(msg: ChatMessage, onDismiss: () -> Unit) {
+    val c = Hexa.colors
+    val rows = buildList {
+        if (msg.prefillTokS > 0.05) add("Reading your message" to String.format(Locale.US, "%.0f tokens/s", msg.prefillTokS))
+        if (msg.tokS > 0.05) add("Writing the reply" to String.format(Locale.US, "%.1f tokens/s", msg.tokS))
+        if (msg.tokens > 0) add("Tokens written" to "%,d".format(Locale.US, msg.tokens))
+        if (msg.tokS > 0.05 && msg.tokens > 0) add("Writing time" to formatDuration(msg.tokens / msg.tokS))
+        if (msg.thinkMs > 0) add("Thinking time" to formatDuration(msg.thinkMs / 1000.0))
+        if (msg.loopTAvg > 1.01) add("Loop speed-up" to String.format(Locale.US, "%.2f× tokens per step", msg.loopTAvg))
+        if (msg.tools.isNotEmpty()) add("Tools used" to "${msg.tools.size}")
+        msg.loadedSkill?.let { add("Skill" to it) }
+        add("Words" to "%,d".format(Locale.US, msg.text.split(Regex("\\s+")).count { it.isNotBlank() }))
+        if (msg.stopped) add("Status" to "Stopped early")
+    }
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reply details") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                rows.forEach { (k, v) ->
+                    Row(Modifier.fillMaxWidth()) {
+                        Text(k, style = HexaType.small, color = c.inkMuted, modifier = Modifier.weight(1f))
+                        Text(v, style = HexaType.small, color = c.ink)
+                    }
+                }
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Done") } },
+        containerColor = c.surface,
+    )
+}
+
+private fun formatDuration(sec: Double): String = when {
+    sec < 1 -> String.format(Locale.US, "%.1f s", sec)
+    sec < 60 -> String.format(Locale.US, "%.0f s", sec)
+    else -> String.format(Locale.US, "%d min %02d s", (sec / 60).toInt(), (sec % 60).toInt())
 }
 
 private fun statsLine(m: ChatMessage): String {

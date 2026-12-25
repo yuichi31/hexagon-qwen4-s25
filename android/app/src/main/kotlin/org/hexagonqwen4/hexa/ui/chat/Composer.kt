@@ -78,6 +78,13 @@ import org.hexagonqwen4.hexa.ui.skills.SlashSuggestions
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import org.hexagonqwen4.hexa.ui.common.Segmented
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaType
@@ -94,7 +101,7 @@ fun Composer(
     laptopPolicy: LaptopPolicy,
     onLaptopPolicy: (LaptopPolicy) -> Unit,
     placeholder: String,
-    onAttach: () -> Unit,
+    attach: AttachActions,
     onClearAttachment: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
@@ -104,6 +111,7 @@ fun Composer(
     skills: List<Skill> = emptyList(),
     onPickSkill: (Skill?) -> Unit = {},
     onOpenSkills: () -> Unit = {},
+    voice: VoiceUi = VoiceUi(),
 ) {
     val c = Hexa.colors
     val hasText by remember(input) { derivedStateOf { input.text.isNotBlank() } }
@@ -180,7 +188,7 @@ fun Composer(
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                HexaIconButton(Icons.Outlined.Add, "Attach an image or document", onAttach, enabled = !generating, tint = c.ink)
+                AttachButton(attach, enabled = !generating)
                 // Chips scroll sideways rather than squeezing the send button on narrow screens.
                 Row(
                     Modifier.weight(1f).horizontalScroll(rememberScrollState()),
@@ -193,7 +201,24 @@ fun Composer(
                     ReasoningChip(reasoning, onReasoning)
                 }
                 Spacer(Modifier.width(8.dp))
-                SendStopButton(generating = generating, canSend = canSend, onSend = onSend, onStop = onStop)
+                val action = when {
+                    generating -> ComposerAction.Stop
+                    voice.listening -> ComposerAction.Listening
+                    !hasText && attachment == null && !attachmentLoading && voice.available -> ComposerAction.Mic
+                    else -> ComposerAction.Send
+                }
+                ActionButton(
+                    action = action,
+                    enabled = action != ComposerAction.Send || canSend,
+                    level = voice.level,
+                    onClick = {
+                        when (action) {
+                            ComposerAction.Send -> onSend()
+                            ComposerAction.Stop -> onStop()
+                            ComposerAction.Mic, ComposerAction.Listening -> voice.onMic()
+                        }
+                    },
+                )
             }
         }
     }
@@ -298,32 +323,101 @@ private fun ReasoningOption(
     )
 }
 
+/** What the attach (+) button offers. */
+class AttachActions(
+    val onPhoto: () -> Unit = {},
+    val onCamera: () -> Unit = {},
+    val onFile: () -> Unit = {},
+    val cameraAvailable: Boolean = true,
+)
+
+/** Voice input state for the composer's mic button. */
+class VoiceUi(
+    val available: Boolean = false,
+    val listening: Boolean = false,
+    val level: Float = 0f,
+    val onMic: () -> Unit = {},
+)
+
 @Composable
-private fun SendStopButton(generating: Boolean, canSend: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+private fun AttachButton(actions: AttachActions, enabled: Boolean) {
     val c = Hexa.colors
-    val active = generating || canSend
-    Box(
-        Modifier
-            .minimumInteractiveComponentSize()
-            .size(44.dp)
-            .clip(CircleShape)
-            .background(if (active) c.ink else c.raised)
-            .clickable(
-                enabled = active, role = Role.Button,
-                onClickLabel = if (generating) "Stop" else "Send",
-            ) { if (generating) onStop() else onSend() }
-            .semantics { contentDescription = if (generating) "Stop generating" else "Send message" },
-        contentAlignment = Alignment.Center,
-    ) {
-        AnimatedContent(
-            targetState = generating,
-            transitionSpec = { (fadeIn(tween(140)) + scaleIn(tween(140), 0.6f)) togetherWith (fadeOut(tween(100)) + scaleOut(tween(100), 0.6f)) },
-            label = "sendStop",
-        ) { gen ->
-            if (gen) {
-                Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(c.bg))
-            } else {
-                Icon(Icons.Outlined.ArrowUpward, null, tint = if (active) c.bg else c.inkFaint, modifier = Modifier.size(24.dp))
+    var open by remember { mutableStateOf(false) }
+    Box {
+        HexaIconButton(Icons.Outlined.Add, "Attach a photo or file", { open = true }, enabled = enabled, tint = c.ink)
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            AttachOption(Icons.Outlined.Image, "Photo", "Pick from your gallery") { open = false; actions.onPhoto() }
+            if (actions.cameraAvailable) {
+                AttachOption(Icons.Outlined.PhotoCamera, "Camera", "Take a photo now") { open = false; actions.onCamera() }
+            }
+            AttachOption(Icons.AutoMirrored.Outlined.InsertDriveFile, "File", "PDF, Word, text or code") { open = false; actions.onFile() }
+        }
+    }
+}
+
+@Composable
+private fun AttachOption(icon: ImageVector, title: String, detail: String, onClick: () -> Unit) {
+    val c = Hexa.colors
+    DropdownMenuItem(
+        leadingIcon = { Icon(icon, null, tint = c.ink) },
+        text = {
+            Column(Modifier.padding(vertical = 4.dp)) {
+                Text(title, style = HexaType.body, color = c.ink)
+                Text(detail, style = HexaType.caption, color = c.inkMuted)
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+private enum class ComposerAction { Send, Stop, Mic, Listening }
+
+/** Send, Stop, Mic (empty composer) and Listening share one spot, like most messaging apps. */
+@Composable
+private fun ActionButton(action: ComposerAction, enabled: Boolean, level: Float, onClick: () -> Unit) {
+    val c = Hexa.colors
+    val filled = enabled && (action == ComposerAction.Send || action == ComposerAction.Stop || action == ComposerAction.Listening)
+    val ring by animateFloatAsState(if (action == ComposerAction.Listening) 1f + level * 0.45f else 1f, tween(90), label = "micRing")
+    val label = when (action) {
+        ComposerAction.Send -> "Send message"
+        ComposerAction.Stop -> "Stop generating"
+        ComposerAction.Mic -> "Speak a message"
+        ComposerAction.Listening -> "Stop listening"
+    }
+    Box(Modifier.minimumInteractiveComponentSize(), contentAlignment = Alignment.Center) {
+        if (action == ComposerAction.Listening) {
+            Box(
+                Modifier.size(44.dp)
+                    .graphicsLayer { scaleX = ring; scaleY = ring; alpha = 0.35f }
+                    .clip(CircleShape).background(c.danger)
+            )
+        }
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(
+                    when {
+                        action == ComposerAction.Listening -> c.danger
+                        filled -> c.ink
+                        else -> c.raised
+                    }
+                )
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+                .semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) {
+            AnimatedContent(
+                targetState = action,
+                transitionSpec = { (fadeIn(tween(140)) + scaleIn(tween(140), 0.6f)) togetherWith (fadeOut(tween(100)) + scaleOut(tween(100), 0.6f)) },
+                label = "composerAction",
+            ) { a ->
+                when (a) {
+                    ComposerAction.Stop -> Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(c.bg))
+                    ComposerAction.Listening -> Box(Modifier.size(14.dp).clip(RoundedCornerShape(3.dp)).background(c.bg))
+                    ComposerAction.Mic -> Icon(Icons.Outlined.Mic, null, tint = c.ink, modifier = Modifier.size(24.dp))
+                    ComposerAction.Send -> Icon(Icons.Outlined.ArrowUpward, null, tint = if (enabled) c.bg else c.inkFaint, modifier = Modifier.size(24.dp))
+                }
             }
         }
     }

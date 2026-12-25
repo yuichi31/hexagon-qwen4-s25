@@ -34,6 +34,9 @@ import org.hexagonqwen4.hexa.data.ThemeMode
 import org.hexagonqwen4.hexa.engine.EnginePhase
 import org.hexagonqwen4.hexa.engine.EngineUi
 import org.hexagonqwen4.hexa.engine.Links
+import org.hexagonqwen4.hexa.ui.chat.MessageActions
+import org.hexagonqwen4.hexa.ui.chat.AttachActions
+import org.hexagonqwen4.hexa.ui.chat.VoiceUi
 import org.hexagonqwen4.hexa.ui.chat.Composer
 import org.hexagonqwen4.hexa.ui.chat.EmptyState
 import org.hexagonqwen4.hexa.ui.chat.MessageList
@@ -179,6 +182,7 @@ private const val H = 891
 @Composable fun Drawer() = Shot {
     val now = 1_798_100_000_000L
     val rows = listOf(
+        SessionRow("p", "Trip plan: Ljubljana and Split", now - 9 * 86_400_000L, false, false, pinned = true),
         SessionRow("a", "v1.7 decode comparison", now - 60_000, false, true),
         SessionRow("b", "Packing list for Chengdu", now - 3_600_000, false, true),
         SessionRow("c", "Weather trading notes", now - 86_400_000 - 1000, false, false),
@@ -276,6 +280,8 @@ private fun Screen(
     activeSkill: Skill? = null,
     typed: String = "",
     placeholder: String? = null,
+    voice: Boolean = true,
+    listening: Boolean = false,
 ) {
     val list = rememberLazyListState()
     val follow = remember { mutableStateOf(false) }
@@ -284,16 +290,17 @@ private fun Screen(
         TopBar(engine, {}, {}, {}, newChatEnabled = msgs.isNotEmpty())
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (msgs.isEmpty() && live == null) EmptyState(engine, {}, if (activeSkill == null) demoSkills else emptyList(), {})
-            else MessageList(list, follow, msgs, live, generating, {}, {}, {})
+            else MessageList(list, follow, msgs, live, generating, {}, MessageActions(), speaking = null)
         }
         Composer(
             input = input, generating = generating, attachment = attachment, attachmentLoading = false,
             reasoning = if (generating) Reasoning.High else Reasoning.Off, onReasoning = {},
             laptopBusy = engine.phase == EnginePhase.Serving, laptopPolicy = LaptopPolicy.Queue, onLaptopPolicy = {},
             placeholder = placeholder ?: "Message Qwen4",
-            onAttach = {}, onClearAttachment = {}, onSend = {}, onStop = {},
+            attach = AttachActions(), onClearAttachment = {}, onSend = {}, onStop = {},
             focusRequester = remember { FocusRequester() },
             activeSkill = activeSkill, skills = demoSkills,
+            voice = VoiceUi(available = voice, listening = listening, level = 0.6f),
         )
     }
 }

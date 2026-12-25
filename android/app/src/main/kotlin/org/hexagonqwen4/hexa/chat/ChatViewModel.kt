@@ -52,6 +52,10 @@ data class ChatState(
     val contextResetPending: Boolean = false,
     /** Skill picked with the chip or a /command; applies to every message until cleared. */
     val activeSkill: Skill? = null,
+    /** Bumped when the composer should reload this chat's draft (text shared in from another app). */
+    val draftReload: Int = 0,
+    /** Bumped when voice input should start by itself (the "Speak" launcher shortcut). */
+    val voiceRequest: Int = 0,
 )
 
 sealed interface UiEvent {
@@ -96,6 +100,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private var titleJob: Job? = null
     private val freshContextFor = HashSet<String>()
 
+    /** Read aloud, using the phone's offline text-to-speech voice. */
+    val speaker = Speaker(application)
+
+    private val _searchHits = MutableStateFlow<List<ChatText.Hit>>(emptyList())
+    /** Message-text matches for the drawer search (titles are matched in the UI). */
+    val searchHits: StateFlow<List<ChatText.Hit>> = _searchHits.asStateFlow()
+    private var searchJob: Job? = null
+    /** sessionId -> (updatedAt, texts) so repeated searches don't re-read every chat file. */
+    private val searchCache = HashMap<String, Pair<Long, List<String>>>()
+
     init {
         val saved = prefs.lastSession
         val target = store.findById(saved) ?: store.listActive().firstOrNull()
@@ -107,13 +121,87 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     // ------------------------------------------------------------------ sessions
 
     fun refreshSessions() {
-        val active = store.listActive().map { it.toRow(false) }
-        val archived = store.listArchived().map { it.toRow(true) }
-        _sessions.value = active + archived
+        val pins = prefs.pinned.value
+        val active = store.listActive().map { it.toRow(false, it.id in pins) }
+        val archived = store.listArchived().map { it.toRow(true, false) }
+        _sessions.value = active.sortedByDescending { it.pinned } + archived
     }
 
-    private fun SessionStore.Session.toRow(arch: Boolean) =
-        SessionRow(id, title ?: "Chat", updatedAt, arch, store.hasCheckpoint(id))
+    private fun SessionStore.Session.toRow(arch: Boolean, pinned: Boolean) =
+        SessionRow(id, title ?: "Chat", updatedAt, arch, store.hasCheckpoint(id), pinned)
+
+    fun setPinned(id: String, pinned: Boolean) {
+        prefs.setPinned(id, pinned)
+        refreshSessions()
+    }
+
+    /** Searches every chat's messages; results land in [searchHits]. Titles are matched by the drawer itself. */
+    fun searchChats(query: String) {
+        searchJob?.cancel()
+        val q = query.trim()
+        if (q.length < 2) { _searchHits.value = emptyList(); return }
+        searchJob = viewModelScope.launch(storeIo) {
+            delay(150) // typing debounce
+            val rows = store.listActive() + store.listArchived()
+            val hits = ArrayList<ChatText.Hit>()
+            for (r in rows) {
+                val cached = searchCache[r.id]
+                val texts = if (cached != null && cached.first == r.updatedAt) cached.second else {
+                    store.loadMessages(r.id).mapNotNull { m -> m.text?.takeIf { it.isNotEmpty() } }
+                        .also { searchCache[r.id] = r.updatedAt to it }
+                }
+                ChatText.findIn(r.id, r.title ?: "Chat", texts, q)?.let { hits += it }
+                if (hits.size >= 30) break
+            }
+            _searchHits.value = hits
+        }
+    }
+
+    /** A Markdown copy of a chat, for Share and Export. */
+    suspend fun chatMarkdown(id: String): String? = withContext(storeIo) {
+        val s = store.findById(id) ?: return@withContext null
+        val msgs = store.loadMessages(id).map { ChatMessage.fromStore(0, it) }
+        ChatText.toMarkdown(s.title ?: "Chat", msgs)
+    }
+
+    /** Writes a chat as Markdown to a file the user picked. */
+    fun exportChat(id: String, uri: Uri) {
+        viewModelScope.launch {
+            val md = chatMarkdown(id) ?: return@launch
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(md.toByteArray()) }
+                }.isSuccess
+            }
+            toast(if (ok) "Chat exported." else "Couldn't write the file.")
+        }
+    }
+
+    /** Opens a new chat (from a launcher shortcut), optionally with a skill picked or voice input started. */
+    fun startFromShortcut(skillId: String?, voice: Boolean) {
+        if (_state.value.generating) { toast("Hexa is still replying in another chat."); }
+        openDraftIfNeeded()
+        skillId?.let { id -> skillRegistry.find(id)?.takeIf { it.enabled }?.let { pickSkill(it) } }
+        if (voice) _state.update { it.copy(voiceRequest = it.voiceRequest + 1) }
+    }
+
+    /** Something shared from another app: start a new chat with it in the composer, ready to ask about. */
+    fun receiveShare(text: String?, subject: String?, uri: Uri?) {
+        openDraftIfNeeded()
+        val sid = _state.value.sessionId
+        val body = listOfNotNull(subject?.trim()?.takeIf { it.isNotEmpty() && text?.contains(it) != true }, text?.trim())
+            .filter { it.isNotEmpty() }.joinToString("\n\n")
+        if (body.isNotEmpty()) {
+            prefs.setDraft(sid, body)
+            _state.update { it.copy(draftReload = it.draftReload + 1) }
+        }
+        if (uri != null) attach(uri)
+    }
+
+    private fun openDraftIfNeeded() {
+        val st = _state.value
+        if (st.messages.isNotEmpty() || store.findById(st.sessionId) != null) openDraft()
+    }
 
     fun newChat() {
         if (_state.value.messages.isEmpty() && store.findById(_state.value.sessionId) == null) return
@@ -132,6 +220,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun selectSession(id: String) {
         if (id == _state.value.sessionId) return
         if (store.findById(id) == null) return
+        speaker.stop()
         openSession(id, preload = true)
     }
 
@@ -290,6 +379,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun answerApproval(allow: Boolean) {
         approval?.complete(allow)
+    }
+
+    /** A reply that was stopped part-way: ask the model to pick up where it left off (it still has the partial reply). */
+    fun continueReply() {
+        val st = _state.value
+        val last = st.messages.lastOrNull() ?: return
+        if (st.generating || last.isUser || !last.stopped) return
+        send(CONTINUE_PROMPT)
     }
 
     /** Regenerate the last reply: rewind the engine one turn, then ask again. */
@@ -548,8 +645,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun toast(msg: String) { _events.tryEmit(UiEvent.Toast(msg)) }
 
+    override fun onCleared() {
+        speaker.shutdown()
+        super.onCleared()
+    }
+
     companion object {
         const val MAX_TOOL_ROUNDS = Skill.DEFAULT_ROUNDS
         const val PUBLISH_MS = 50L
+        const val CONTINUE_PROMPT = "Continue from exactly where you stopped. Don't repeat what you already wrote."
     }
 }

@@ -114,6 +114,16 @@ import org.hexagonqwen4.hexa.ui.skills.SkillStarters
 import org.hexagonqwen4.hexa.ui.skills.SkillsSheetContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 
 private enum class Sheet { Engine, Settings, Skills }
 
@@ -143,8 +153,91 @@ fun ChatScreen(vm: ChatViewModel) {
     val listState = rememberLazyListState()
     val follow = remember { mutableStateOf(true) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val ctx = LocalContext.current
+    val speaking by vm.speaker.speaking.collectAsStateWithLifecycle()
+    val searchHits by vm.searchHits.collectAsStateWithLifecycle()
+    var detailsFor by remember { mutableStateOf<ChatMessage?>(null) }
+
+    // Attach: gallery photo, a new camera photo, or any file.
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.attach(uri)
+    }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) vm.attach(uri)
+    }
+    var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = cameraUri
+        if (ok && u != null) vm.attach(Uri.parse(u))
+    }
+    val attach = remember(ctx) {
+        AttachActions(
+            onPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onCamera = {
+                val uri = newCameraUri(ctx)
+                cameraUri = uri.toString()
+                runCatching { camera.launch(uri) }.onFailure { scope.launch { snackbar.showSnackbar("No camera app is available.") } }
+            },
+            onFile = { filePicker.launch(arrayOf("*/*")) },
+            cameraAvailable = ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
+        )
+    }
+
+    // Export a chat as a Markdown file.
+    var exportId by remember { mutableStateOf<String?>(null) }
+    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        val id = exportId
+        if (uri != null && id != null) vm.exportChat(id, uri)
+        exportId = null
+    }
+    val shareChat: (SessionRow) -> Unit = { row ->
+        scope.launch {
+            val md = vm.chatMarkdown(row.id)
+            when {
+                md == null -> {}
+                md.length > 300_000 -> snackbar.showSnackbar("This chat is too long to share as text. Export it to a file instead.")
+                else -> shareText(ctx, md, row.title)
+            }
+        }
+    }
+
+    // Voice input: offline dictation into the composer.
+    val voice = rememberVoiceInput()
+    var voiceBase by remember { mutableStateOf("") }
+    val startVoice: () -> Unit = {
+        val t = input.text.toString()
+        voiceBase = if (t.isNotBlank() && !t.endsWith(" ") && !t.endsWith("\n")) "$t " else t
+        voice.start(
+            onText = { heard, _ -> input.setTextAndPlaceCursorAtEnd(voiceBase + heard) },
+            onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
+        )
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startVoice() else scope.launch { snackbar.showSnackbar("Allow microphone access to use voice input.") }
+    }
+    val onMic: () -> Unit = {
+        when {
+            voice.listening -> voice.stop()
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> startVoice()
+            else -> micPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    LaunchedEffect(state.voiceRequest) { if (state.voiceRequest > 0 && voice.available && !voice.listening) onMic() }
+    LaunchedEffect(state.generating) { if (state.generating && voice.listening) voice.stop() }
+
+    val actions = remember(vm) {
+        MessageActions(
+            onRegenerate = vm::regenerate,
+            onEdit = vm::editLast,
+            onContinue = vm::continueReply,
+            onSpeak = { m ->
+                if (!vm.speaker.toggle(m.id, m.text)) {
+                    scope.launch { snackbar.showSnackbar("Read aloud needs a text-to-speech voice. Add one in your phone's settings.") }
+                }
+            },
+            onShare = { text -> shareText(ctx, text, null) },
+            onDetails = { m -> detailsFor = m },
+        )
     }
 
     LaunchedEffect(Unit) {
@@ -182,12 +275,15 @@ fun ChatScreen(vm: ChatViewModel) {
 
     // Per-chat drafts: park the composer text when you leave a chat, bring it back when you return.
     var draftSid by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.sessionId) {
+    var draftSeen by remember { mutableStateOf(0) }
+    LaunchedEffect(state.sessionId, state.draftReload) {
         val prev = draftSid
-        if (state.sessionId.isEmpty() || prev == state.sessionId) return@LaunchedEffect
-        if (prev != null) vm.saveDraft(prev, input.text.toString())
+        if (state.sessionId.isEmpty()) return@LaunchedEffect
+        if (prev == state.sessionId && draftSeen == state.draftReload) return@LaunchedEffect
+        if (prev != null && prev != state.sessionId) vm.saveDraft(prev, input.text.toString())
         input.setTextAndPlaceCursorAtEnd(vm.draftFor(state.sessionId))
         draftSid = state.sessionId
+        draftSeen = state.draftReload
     }
     LaunchedEffect(Unit) {
         snapshotFlow { input.text.toString() }.debounce(400).collect { t -> draftSid?.let { vm.saveDraft(it, t) } }
@@ -219,6 +315,11 @@ fun ChatScreen(vm: ChatViewModel) {
                             onRename = { renameTarget = it },
                             onArchive = { row, a -> vm.setArchived(row.id, a) },
                             onDelete = { deleteTarget = it },
+                            onPin = { row, on -> vm.setPinned(row.id, on) },
+                            onShare = shareChat,
+                            onExport = { row -> exportId = row.id; exporter.launch(fileNameFor(row.title)) },
+                            searchHits = searchHits,
+                            onQuery = vm::searchChats,
                             onOpenSettings = { scope.launch { drawer.close() }; sheet = Sheet.Settings },
                             onOpenWorkspace = { scope.launch { drawer.close() }; workspaceOpen = true },
                         )
@@ -234,7 +335,7 @@ fun ChatScreen(vm: ChatViewModel) {
                         newChatEnabled = state.messages.isNotEmpty(),
                     )
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        ChatBody(vm, state, engine, listState, follow, skills) { sk ->
+                        ChatBody(vm, state, engine, listState, follow, skills, actions, speaking) { sk ->
                             vm.pickSkill(sk)
                             runCatching { inputFocus.requestFocus() }
                             keyboard?.show()
@@ -267,7 +368,8 @@ fun ChatScreen(vm: ChatViewModel) {
                         skills = skills,
                         onPickSkill = vm::pickSkill,
                         onOpenSkills = { keyboard?.hide(); sheet = Sheet.Skills },
-                        onAttach = { picker.launch(arrayOf("image/*", "text/*", "application/pdf", "application/json", "*/*")) },
+                        attach = attach,
+                        voice = VoiceUi(voice.available, voice.listening, voice.level, onMic),
                         onClearAttachment = vm::clearAttachment,
                         onSend = send,
                         onStop = vm::stop,
@@ -348,6 +450,7 @@ fun ChatScreen(vm: ChatViewModel) {
         }
     }
 
+    detailsFor?.let { m -> ReplyDetailsDialog(m) { detailsFor = null } }
     renameTarget?.let { row ->
         RenameDialog(row, onDismiss = { renameTarget = null }, onConfirm = { t -> vm.renameSession(row.id, t); renameTarget = null })
     }
@@ -372,6 +475,8 @@ private fun ChatBody(
     listState: LazyListState,
     follow: androidx.compose.runtime.MutableState<Boolean>,
     skills: List<Skill>,
+    actions: MessageActions,
+    speaking: Long?,
     onPickSkill: (Skill) -> Unit,
 ) {
     val live by vm.live.collectAsStateWithLifecycle()
@@ -386,8 +491,8 @@ private fun ChatBody(
             live = showLive,
             generating = state.generating,
             onApprove = vm::answerApproval,
-            onRegenerate = vm::regenerate,
-            onEdit = vm::editLast,
+            actions = actions,
+            speaking = speaking,
         )
     }
 }
@@ -415,8 +520,8 @@ internal fun MessageList(
     live: LiveTurn?,
     generating: Boolean,
     onApprove: (Boolean) -> Unit,
-    onRegenerate: () -> Unit,
-    onEdit: () -> Unit,
+    actions: MessageActions,
+    speaking: Long?,
 ) {
     // Any drag or fling toward older messages releases the bottom lock immediately.
     val release = remember {
@@ -461,8 +566,8 @@ internal fun MessageList(
         itemsIndexed(messages, key = { _, m -> m.id }, contentType = { _, m -> if (m.isUser) 0 else 1 }) { idx, m ->
             if (m.isUser) {
                 Column {
-                    UserBubble(m, canEdit = !generating && idx == lastUser && m.imagePath == null, onEdit = onEdit)
-                    if (idx == messages.lastIndex && !generating && live == null) UnansweredRow(onRegenerate)
+                    UserBubble(m, canEdit = !generating && idx == lastUser && m.imagePath == null, onEdit = actions.onEdit)
+                    if (idx == messages.lastIndex && !generating && live == null) UnansweredRow(actions.onRegenerate)
                 }
             } else {
                 val prevUser = messages.getOrNull(idx - 1)
@@ -470,8 +575,8 @@ internal fun MessageList(
                     m,
                     isLast = idx == messages.lastIndex && live == null,
                     canRegenerate = !generating && prevUser?.isUser == true && prevUser.imagePath == null,
-                    onRegenerate = onRegenerate,
-                    onEdit = onEdit,
+                    actions = actions,
+                    speaking = speaking == m.id,
                 )
             }
         }
@@ -593,4 +698,25 @@ private fun RenameDialog(row: SessionRow, onDismiss: () -> Unit, onConfirm: (Str
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
         containerColor = c.surface,
     )
+}
+
+/** A content:// address the camera app can write a new photo to. */
+private fun newCameraUri(ctx: Context): Uri {
+    val dir = File(ctx.cacheDir, "camera").apply { mkdirs() }
+    // Old captures are already copied into the chat as thumbnails; don't let them pile up.
+    dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }?.forEach { it.delete() }
+    val f = File(dir, "photo_${System.currentTimeMillis()}.jpg")
+    return FileProvider.getUriForFile(ctx, "org.hexagonqwen4.hexa.files", f)
+}
+
+internal fun shareText(ctx: Context, text: String, subject: String?) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+    if (subject != null) send.putExtra(Intent.EXTRA_SUBJECT, subject)
+    runCatching { ctx.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+/** A tidy file name for an exported chat. */
+internal fun fileNameFor(title: String): String {
+    val base = title.replace(Regex("[^\\p{L}\\p{N} ._-]"), "").trim().take(60).ifEmpty { "Chat" }
+    return "$base.md"
 }

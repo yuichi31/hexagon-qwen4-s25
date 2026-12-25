@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_new_chat">New chat</string>
+    <string name="shortcut_new_chat_long">Start a new chat</string>
+    <string name="shortcut_voice">Speak</string>
+    <string name="shortcut_voice_long">New chat by voice</string>
+    <string name="shortcut_research">Research</string>
+    <string name="shortcut_research_long">New deep research chat</string>
+    <string name="shortcut_start">Start model</string>
+    <string name="shortcut_start_long">Load Qwen4 now</string>
+</resources>

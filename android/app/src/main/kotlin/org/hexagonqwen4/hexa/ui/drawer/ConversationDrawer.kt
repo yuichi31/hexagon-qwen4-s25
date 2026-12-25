@@ -58,6 +58,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.hexagonqwen4.hexa.SessionStore
 import org.hexagonqwen4.hexa.chat.SessionRow
+import org.hexagonqwen4.hexa.chat.ChatText
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import org.hexagonqwen4.hexa.ui.common.HexaIconButton
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaType
@@ -74,15 +81,27 @@ fun ConversationDrawer(
     onDelete: (SessionRow) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenWorkspace: () -> Unit,
+    onPin: (SessionRow, Boolean) -> Unit = { _, _ -> },
+    onShare: (SessionRow) -> Unit = {},
+    onExport: (SessionRow) -> Unit = {},
+    searchHits: List<ChatText.Hit> = emptyList(),
+    onQuery: (String) -> Unit = {},
 ) {
     val c = Hexa.colors
     val query = rememberTextFieldState()
     var showArchived by remember { mutableStateOf(false) }
     val q = query.text.toString().trim().lowercase()
+    LaunchedEffect(q) { onQuery(q) }
     val filtered = if (q.isEmpty()) sessions else sessions.filter { it.title.lowercase().contains(q) }
     val active = filtered.filter { !it.archived }
     val archived = filtered.filter { it.archived }
-    val groups = remember(active) { groupByDay(active) }
+    val pinned = active.filter { it.pinned }
+    val groups = remember(active) { groupByDay(active.filter { !it.pinned }) }
+    // Chats whose messages (not titles) match: shown under their own heading with a snippet.
+    val byId = remember(sessions) { sessions.associateBy { it.id } }
+    val titleIds = filtered.mapTo(HashSet()) { it.id }
+    val messageHits = if (q.length < 2) emptyList() else searchHits.filter { it.sessionId !in titleIds && byId.containsKey(it.sessionId) }
+    val menu = RowMenu(onRename, onArchive, onDelete, onPin, onShare, onExport)
 
     Column(
         Modifier
@@ -129,22 +148,28 @@ fun ConversationDrawer(
         }
 
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 12.dp)) {
-            if (active.isEmpty() && archived.isEmpty()) {
+            if (active.isEmpty() && archived.isEmpty() && messageHits.isEmpty()) {
                 item {
                     Text(
-                        if (q.isEmpty()) "Your chats will show up here." else "No chats match “$q”.",
+                        if (q.isEmpty()) "Your chats will show up here." else "No chats mention “$q”.",
                         style = HexaType.small, color = c.inkMuted,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 20.dp),
                     )
                 }
             }
+            if (pinned.isNotEmpty()) {
+                item(key = "h_pinned") { GroupLabel("Pinned") }
+                items(pinned, key = { "p_" + it.id }) { row -> SessionItem(row, row.id == currentId, onSelect, menu) }
+            }
             groups.forEach { (label, rows) ->
-                item(key = "h_$label") {
-                    Text(label, style = HexaType.label, color = c.inkFaint, modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp))
-                }
+                item(key = "h_$label") { GroupLabel(label) }
                 items(rows, key = { it.id }) { row ->
-                    SessionItem(row, row.id == currentId, onSelect, onRename, onArchive, onDelete, timeOnly = label == "Today" || label == "Yesterday")
+                    SessionItem(row, row.id == currentId, onSelect, menu, timeOnly = label == "Today" || label == "Yesterday")
                 }
+            }
+            if (messageHits.isNotEmpty()) {
+                item(key = "h_messages") { GroupLabel("In messages") }
+                items(messageHits, key = { "m_" + it.sessionId }) { hit -> HitItem(hit, hit.sessionId == currentId, onSelect) }
             }
             if (archived.isNotEmpty()) {
                 item(key = "archived_header") {
@@ -162,8 +187,8 @@ fun ConversationDrawer(
                         Icon(Icons.Outlined.ExpandMore, null, tint = c.inkMuted, modifier = Modifier.rotate(if (showArchived) 180f else 0f))
                     }
                 }
-                if (showArchived) items(archived, key = { "a_" + it.id }) { row ->
-                    SessionItem(row, row.id == currentId, onSelect, onRename, onArchive, onDelete)
+                if (showArchived || q.isNotEmpty()) items(archived, key = { "a_" + it.id }) { row ->
+                    SessionItem(row, row.id == currentId, onSelect, menu)
                 }
             }
         }
@@ -194,13 +219,53 @@ private fun DrawerFooterRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
 }
 
 @Composable
+private fun GroupLabel(label: String) {
+    Text(label, style = HexaType.label, color = Hexa.colors.inkFaint, modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp))
+}
+
+/** The long-press menu's actions, bundled so rows stay cheap to pass around. */
+private class RowMenu(
+    val onRename: (SessionRow) -> Unit,
+    val onArchive: (SessionRow, Boolean) -> Unit,
+    val onDelete: (SessionRow) -> Unit,
+    val onPin: (SessionRow, Boolean) -> Unit,
+    val onShare: (SessionRow) -> Unit,
+    val onExport: (SessionRow) -> Unit,
+)
+
+@Composable
+private fun HitItem(hit: ChatText.Hit, selected: Boolean, onSelect: (String) -> Unit) {
+    val c = Hexa.colors
+    val snippet = remember(hit) {
+        buildAnnotatedString {
+            append(hit.snippet)
+            val end = (hit.matchStart + hit.matchLength).coerceAtMost(hit.snippet.length)
+            if (hit.matchStart in 0 until end) {
+                addStyle(SpanStyle(color = c.ink, fontWeight = FontWeight.SemiBold, background = c.raised), hit.matchStart, end)
+            }
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) c.surface else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable { onSelect(hit.sessionId) }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(hit.title, style = HexaType.body, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Spacer(Modifier.height(2.dp))
+        Text(snippet, style = HexaType.small, color = c.inkMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
 private fun SessionItem(
     row: SessionRow,
     selected: Boolean,
     onSelect: (String) -> Unit,
-    onRename: (SessionRow) -> Unit,
-    onArchive: (SessionRow, Boolean) -> Unit,
-    onDelete: (SessionRow) -> Unit,
+    menuActions: RowMenu,
     timeOnly: Boolean = false,
 ) {
     val c = Hexa.colors
@@ -228,6 +293,10 @@ private fun SessionItem(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (row.pinned) {
+                Spacer(Modifier.width(8.dp))
+                Icon(Icons.Outlined.PushPin, "Pinned", tint = c.inkFaint, modifier = Modifier.size(16.dp))
+            }
             if (row.hasCheckpoint) {
                 Spacer(Modifier.width(8.dp))
                 Icon(
@@ -243,17 +312,26 @@ private fun SessionItem(
             )
         }
         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+            if (!row.archived) DropdownMenuItem(
+                text = { Text(if (row.pinned) "Unpin" else "Pin to top") },
+                leadingIcon = { Icon(Icons.Outlined.PushPin, null) },
+                onClick = { menu = false; menuActions.onPin(row, !row.pinned) },
+            )
             DropdownMenuItem(text = { Text("Rename") }, leadingIcon = { Icon(Icons.Outlined.DriveFileRenameOutline, null) },
-                onClick = { menu = false; onRename(row) })
+                onClick = { menu = false; menuActions.onRename(row) })
+            DropdownMenuItem(text = { Text("Share") }, leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                onClick = { menu = false; menuActions.onShare(row) })
+            DropdownMenuItem(text = { Text("Export as Markdown") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
+                onClick = { menu = false; menuActions.onExport(row) })
             DropdownMenuItem(
                 text = { Text(if (row.archived) "Unarchive" else "Archive") },
                 leadingIcon = { Icon(if (row.archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive, null) },
-                onClick = { menu = false; onArchive(row, !row.archived) },
+                onClick = { menu = false; menuActions.onArchive(row, !row.archived) },
             )
             DropdownMenuItem(
                 text = { Text("Delete", color = c.danger) },
                 leadingIcon = { Icon(Icons.Outlined.DeleteOutline, null, tint = c.danger) },
-                onClick = { menu = false; onDelete(row) },
+                onClick = { menu = false; menuActions.onDelete(row) },
             )
         }
     }

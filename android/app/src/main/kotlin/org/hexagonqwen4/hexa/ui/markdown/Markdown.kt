@@ -16,6 +16,8 @@ sealed interface MdBlock {
     data class ListBlock(val items: List<ListItem>) : MdBlock
     data class Table(val header: List<String>, val align: List<Align>, val rows: List<List<String>>) : MdBlock
     data object Rule : MdBlock
+    /** Display math ($$ … $$ or \[ … \]); [tex] is the raw source. */
+    data class Math(val tex: String) : MdBlock
 }
 
 @Immutable
@@ -67,6 +69,32 @@ object MarkdownParser {
             }
 
             if (line.isBlank()) { flushPara(); i++; continue }
+
+            val trimmed = line.trim()
+            if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+                val close = if (trimmed.startsWith("$$")) "$$" else "\\]"
+                val rest = trimmed.substring(2)
+                if (rest.trimEnd().endsWith(close)) {
+                    // One-line display math: $$ x $$ (an empty "$$ $$" is just dropped).
+                    val body = rest.trimEnd().removeSuffix(close)
+                    flushPara()
+                    if (body.isNotBlank()) out += MdBlock.Math(body.trim())
+                    i++
+                    continue
+                }
+                flushPara()
+                val tex = StringBuilder(rest)
+                var j = i + 1
+                while (j < lines.size) {
+                    val t = lines[j].trimEnd()
+                    if (t.endsWith(close)) { tex.append('\n').append(t.removeSuffix(close)); j++; break }
+                    tex.append('\n').append(lines[j])
+                    j++
+                }
+                out += MdBlock.Math(tex.toString().trim())
+                i = j
+                continue
+            }
 
             val heading = headingRe.matchEntire(line)
             if (heading != null) {
@@ -189,6 +217,8 @@ sealed interface Inline {
     data class Code(val text: String) : Inline
     data class Styled(val style: Style, val children: List<Inline>) : Inline
     data class Link(val url: String, val children: List<Inline>) : Inline
+    /** Inline math ($…$ or \(…\)); [tex] is the raw source. */
+    data class Math(val tex: String) : Inline
     enum class Style { Bold, Italic, Strike }
 }
 
@@ -206,7 +236,15 @@ object InlineParser {
         while (i < to) {
             val c = s[i]
             when {
-                c == '\\' && i + 1 < to && s[i + 1] in "\\`*_{}[]()#+-.!|~<>" -> { plain.append(s[i + 1]); i += 2 }
+                c == '\\' && i + 1 < to && (s[i + 1] == '(' || s[i + 1] == '[') && mathEnd(s, i, to) != null -> {
+                    val end = mathEnd(s, i, to)!!
+                    flush(); out += Inline.Math(s.substring(i + 2, end)); i = end + 2
+                }
+                c == '$' && inlineDollarEnd(s, i, to) != null -> {
+                    val end = inlineDollarEnd(s, i, to)!!
+                    flush(); out += Inline.Math(s.substring(i + 1, end)); i = end + 1
+                }
+                c == '\\' && i + 1 < to && s[i + 1] in "\\`*_{}[]()#+-.!|~<>$" -> { plain.append(s[i + 1]); i += 2 }
                 c == '`' -> {
                     var run = 0
                     while (i + run < to && s[i + run] == '`') run++
@@ -264,6 +302,40 @@ object InlineParser {
         }
         flush()
         return out
+    }
+
+    /** Index of the closing \) or \] for a \( or \[ at [i]. */
+    private fun mathEnd(s: String, i: Int, to: Int): Int? {
+        val square = s[i + 1] == '['
+        val e = s.indexOf(if (square) "\\]" else "\\)", i + 2)
+        if (e < i + 3 || e + 2 > to) return null
+        // "\[0\]" in prose is usually an escaped bracket, not math: require something math-like.
+        if (square && s.substring(i + 2, e).none { it in "\\^_=+" }) return null
+        return e
+    }
+
+    /**
+     * Pandoc's rule for $…$, so prices stay prices: the opening $ is followed by a non-space, the
+     * closing one follows a non-space and isn't followed by a digit, and both sit in one paragraph.
+     * "$5 and $10" and "$5-$10" are not math; "$x^2$" is.
+     */
+    private fun inlineDollarEnd(s: String, i: Int, to: Int): Int? {
+        if (i + 1 >= to || s[i + 1] == '$' || s[i + 1].isWhitespace()) return null
+        if (i > 0 && s[i - 1] == '$') return null
+        var k = i + 1
+        while (k < to && k - i <= 400) {
+            val ch = s[k]
+            if (ch == '\\') { k += 2; continue }
+            if (ch == '\n' && k + 1 < to && s[k + 1] == '\n') return null
+            if (ch == '$') {
+                if (s[k - 1].isWhitespace()) return null
+                if (k + 1 < to && s[k + 1].isDigit()) return null
+                if (k + 1 < to && s[k + 1] == '$') return null
+                return k
+            }
+            k++
+        }
+        return null
     }
 
     private fun canOpenEmphasis(s: String, i: Int, to: Int, c: Char): Boolean {

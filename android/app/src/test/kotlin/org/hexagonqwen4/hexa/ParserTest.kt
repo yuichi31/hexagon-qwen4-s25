@@ -73,6 +73,7 @@ class InlineParserTest {
             is Inline.Code -> "<c>${it.text}</c>"
             is Inline.Styled -> "<${it.style.name.first()}>${plain(it.children)}</${it.style.name.first()}>"
             is Inline.Link -> "<a ${it.url}>${plain(it.children)}</a>"
+            is Inline.Math -> "<m>${it.tex}</m>"
         }
     }
 

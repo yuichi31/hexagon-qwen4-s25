@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_new_chat"
+        android:shortcutShortLabel="@string/shortcut_new_chat"
+        android:shortcutLongLabel="@string/shortcut_new_chat_long">
+        <intent
+            android:action="org.hexagonqwen4.hexa.NEW_CHAT"
+            android:targetClass="org.hexagonqwen4.hexa.MainActivity"
+            android:targetPackage="org.hexagonqwen4.hexa" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="voice_chat"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/shortcut_voice"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="org.hexagonqwen4.hexa.NEW_CHAT"
+            android:targetClass="org.hexagonqwen4.hexa.MainActivity"
+            android:targetPackage="org.hexagonqwen4.hexa">
+            <extra android:name="voice" android:value="true" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="deep_research"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_research"
+        android:shortcutShortLabel="@string/shortcut_research"
+        android:shortcutLongLabel="@string/shortcut_research_long">
+        <intent
+            android:action="org.hexagonqwen4.hexa.NEW_CHAT"
+            android:targetClass="org.hexagonqwen4.hexa.MainActivity"
+            android:targetPackage="org.hexagonqwen4.hexa">
+            <extra android:name="skill" android:value="deep-research" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="start_model"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_start"
+        android:shortcutShortLabel="@string/shortcut_start"
+        android:shortcutLongLabel="@string/shortcut_start_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetClass="org.hexagonqwen4.hexa.MainActivity"
+            android:targetPackage="org.hexagonqwen4.hexa">
+            <extra android:name="start_model" android:value="true" />
+        </intent>
+    </shortcut>
+</shortcuts>

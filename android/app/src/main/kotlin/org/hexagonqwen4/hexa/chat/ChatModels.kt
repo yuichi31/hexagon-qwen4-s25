@@ -140,6 +140,7 @@ data class SessionRow(
     val updatedAt: Long,
     val archived: Boolean,
     val hasCheckpoint: Boolean,
+    val pinned: Boolean = false,
 )
 
 /** Builds the exact text sent to the engine for a user turn (shared by send, regenerate and edit). */
