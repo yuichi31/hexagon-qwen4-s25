@@ -382,7 +382,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val id = if (st.messages.isNotEmpty()) st.sessionId else null
         viewModelScope.launch(Dispatchers.IO) {
             val ok = engine.startEngine(id)
-            if (!ok && !engine.ui.value.status.reachable) toast("The engine didn't start. Is libhexa_engine.so in the APK?")
+            if (!ok && !engine.ui.value.status.reachable) {
+                toast(EngineService.getLastError() ?: "The engine didn't start within 20 seconds. Try again, or start the CLI daemon.")
+            }
         }
     }
 

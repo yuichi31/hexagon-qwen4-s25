@@ -225,7 +225,7 @@ private fun phaseTitle(p: EnginePhase) = when (p) {
 private fun phaseDetail(ui: EngineUi): String {
     val free = if (ui.status.memAvailMb > 0) "${EngineNotifications.formatGb(ui.status.memAvailMb)} free" else ""
     return when (ui.phase) {
-        EnginePhase.Stopped -> "Start it to chat on this phone."
+        EnginePhase.Stopped -> ui.error ?: "Start it to chat on this phone."
         EnginePhase.Off -> listOf("Using no model memory", free).filter { it.isNotEmpty() }.joinToString(" · ")
         EnginePhase.Waking -> "Reading the weights into memory."
         EnginePhase.Warm, EnginePhase.Generating -> listOf(

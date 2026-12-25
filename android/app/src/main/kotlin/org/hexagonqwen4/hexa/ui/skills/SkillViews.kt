@@ -39,6 +39,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -76,6 +77,7 @@ fun SkillChip(active: Skill?, onOpen: () -> Unit, onClear: () -> Unit) {
     val shape = RoundedCornerShape(20.dp)
     Row(
         Modifier
+            .minimumInteractiveComponentSize()
             .heightIn(min = 40.dp)
             .clip(shape)
             .background(if (active != null) c.raised else Color.Transparent)
@@ -231,8 +233,8 @@ fun SkillStarters(skills: List<Skill>, onPick: (Skill) -> Unit, modifier: Modifi
         skills.take(6).forEach { s ->
             Row(
                 Modifier
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
                     .border(1.dp, c.line, RoundedCornerShape(22.dp))
                     .clickable(role = Role.Button, onClickLabel = "Use ${s.title}") { onPick(s) }
                     .padding(horizontal = 14.dp),

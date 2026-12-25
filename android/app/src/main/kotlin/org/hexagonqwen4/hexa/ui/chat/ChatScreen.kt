@@ -504,7 +504,7 @@ internal fun EmptyState(
         EnginePhase.Waking -> "Loading Qwen4" to "This takes a few seconds."
         EnginePhase.Serving -> "Your laptop is using the model" to "You can still send a message. It waits its turn unless you choose to interrupt."
         EnginePhase.Off -> "The model is off" to "Send a message to wake it, or start it now so the first reply comes faster."
-        EnginePhase.Stopped -> "The engine isn't running" to "Start the model to chat on this phone."
+        EnginePhase.Stopped -> "The engine isn't running" to (engine.error ?: "Start the model to chat on this phone.")
     }
     Column(
         Modifier.fillMaxSize().padding(horizontal = 40.dp),

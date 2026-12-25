@@ -41,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -255,6 +256,7 @@ private fun ReasoningChip(value: Reasoning, onChange: (Reasoning) -> Unit) {
     Box {
         Row(
             Modifier
+                .minimumInteractiveComponentSize()
                 .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(if (value.think) c.raised else androidx.compose.ui.graphics.Color.Transparent)
@@ -302,6 +304,7 @@ private fun SendStopButton(generating: Boolean, canSend: Boolean, onSend: () -> 
     val active = generating || canSend
     Box(
         Modifier
+            .minimumInteractiveComponentSize()
             .size(44.dp)
             .clip(CircleShape)
             .background(if (active) c.ink else c.raised)

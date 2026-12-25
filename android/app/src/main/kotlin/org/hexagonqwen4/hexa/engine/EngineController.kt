@@ -80,6 +80,8 @@ data class EngineUi(
     val liveTokS: Double = 0.0,
     val idleSinceMs: Long = 0,
     val links: Links = Links(),
+    /** Why the in-app engine couldn't start, when it couldn't. */
+    val error: String? = null,
 )
 
 class EngineController(
@@ -282,6 +284,7 @@ class EngineController(
             liveTokS = liveTokS,
             idleSinceMs = lastActivityMs,
             links = links,
+            error = if (phase == EnginePhase.Stopped) EngineService.getLastError() else null,
         )
         if (next != _ui.value) _ui.value = next
         updateNotification(next)

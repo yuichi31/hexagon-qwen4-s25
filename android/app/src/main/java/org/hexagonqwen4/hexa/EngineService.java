@@ -33,6 +33,10 @@ public final class EngineService extends Service {
     private static volatile boolean serverRunning = false;
     private static volatile boolean serviceRunning = false;
     private static volatile boolean externalDaemon = false;
+    private static volatile String lastError = null;
+
+    /** Why the in-app engine couldn't start (null when fine), for the model sheet. */
+    public static String getLastError() { return lastError; }
     private BroadcastReceiver screenOffReceiver;
 
     /** True while this service is alive (so it owns the persistent notification). */
@@ -158,10 +162,17 @@ public final class EngineService extends Service {
                     nativeLoaded = true;
                 }
                 serverRunning = true;
+                lastError = null;
                 int rc = startServerNative(PORT, modelDir, skelDir, stateDir.getAbsolutePath());
                 Log.i(TAG, "Embedded server exited with rc=" + rc);
+                if (rc != 0) {
+                    lastError = "The engine exited (code " + rc + "). Check the model files in " + modelDir + ".";
+                }
             } catch (Throwable t) {
                 Log.e(TAG, "Failed to start embedded engine", t);
+                lastError = (t instanceof UnsatisfiedLinkError)
+                    ? "This build doesn't include the engine library (libhexa_engine.so)."
+                    : ("The engine stopped: " + t.getClass().getSimpleName());
             } finally {
                 serverRunning = false;
             }
