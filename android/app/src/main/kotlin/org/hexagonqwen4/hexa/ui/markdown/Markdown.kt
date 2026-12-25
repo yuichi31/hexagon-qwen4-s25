@@ -304,6 +304,8 @@ object InlineParser {
         return out
     }
 
+    private val envVarRe = Regex("[A-Z_][A-Z0-9_]*[/:]")
+
     /** Index of the closing \) or \] for a \( or \[ at [i]. */
     private fun mathEnd(s: String, i: Int, to: Int): Int? {
         val square = s[i + 1] == '['
@@ -331,6 +333,8 @@ object InlineParser {
                 if (s[k - 1].isWhitespace()) return null
                 if (k + 1 < to && s[k + 1].isDigit()) return null
                 if (k + 1 < to && s[k + 1] == '$') return null
+                // $HOME/$USER in prose is shell, not math.
+                if (envVarRe.matches(s.substring(i + 1, k))) return null
                 return k
             }
             k++

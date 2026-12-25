@@ -78,6 +78,10 @@ import org.hexagonqwen4.hexa.ui.skills.SlashSuggestions
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Image
@@ -89,6 +93,7 @@ import org.hexagonqwen4.hexa.ui.common.Segmented
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaType
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun Composer(
     input: TextFieldState,
@@ -114,6 +119,7 @@ fun Composer(
     voice: VoiceUi = VoiceUi(),
     busyElsewhere: String? = null,
     onOpenBusy: () -> Unit = {},
+    onPasteImage: (android.net.Uri) -> Unit = {},
 ) {
     val c = Hexa.colors
     val hasText by remember(input) { derivedStateOf { input.text.isNotBlank() } }
@@ -188,6 +194,15 @@ fun Composer(
                     .fillMaxWidth()
                     .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 4.dp)
                     .focusRequester(focusRequester)
+                    // Paste a screenshot, or insert an image from the keyboard: it becomes the attachment.
+                    .contentReceiver { content ->
+                        if (generating || !content.hasMediaType(MediaType.Image)) return@contentReceiver content
+                        var taken = false
+                        content.consume { item ->
+                            val uri = item.uri
+                            if (!taken && uri != null) { taken = true; onPasteImage(uri); true } else false
+                        }
+                    }
                     .onPreviewKeyEvent { e ->
                         if (e.type == KeyEventType.KeyDown && e.key == Key.Enter && e.isCtrlPressed) {
                             if (canSend) onSend(); true

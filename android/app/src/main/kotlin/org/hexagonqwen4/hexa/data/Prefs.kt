@@ -118,6 +118,11 @@ class Prefs(context: Context) {
     val textSize: StateFlow<TextSize> = _textSize.asStateFlow()
     fun setTextSize(v: TextSize) { _textSize.value = v; sp.edit().putString("text_size", v.key).apply() }
 
+    /** After a message sent by voice, read the reply aloud: a hands-free conversation. */
+    private val _speakAfterVoice = MutableStateFlow(sp.getBoolean("speak_after_voice", true))
+    val speakAfterVoice: StateFlow<Boolean> = _speakAfterVoice.asStateFlow()
+    fun setSpeakAfterVoice(v: Boolean) { _speakAfterVoice.value = v; sp.edit().putBoolean("speak_after_voice", v).apply() }
+
     /** Pinned chats stay at the top of the list. */
     private val _pinned = MutableStateFlow(sp.getStringSet("pinned", emptySet())!!.toSet())
     val pinned: StateFlow<Set<String>> = _pinned.asStateFlow()

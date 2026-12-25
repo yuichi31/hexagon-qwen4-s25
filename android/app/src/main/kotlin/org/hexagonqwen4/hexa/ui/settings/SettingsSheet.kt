@@ -64,6 +64,8 @@ fun SettingsSheetContent(
     onMtp: (Boolean) -> Unit,
     onLoop: (String) -> Unit,
     onOpenWorkspace: () -> Unit,
+    speakAfterVoice: Boolean = true,
+    onSpeakAfterVoice: (Boolean) -> Unit = {},
     textSize: TextSize = TextSize.Default,
     onTextSize: (TextSize) -> Unit = {},
     onWhatsNew: () -> Unit = {},
@@ -122,6 +124,11 @@ fun SettingsSheetContent(
         Spacer(Modifier.height(24.dp))
         SectionLabel("Replies")
         Segmented(Sampling.entries.toList(), sampling, { it.label }, onSampling)
+        Spacer(Modifier.height(8.dp))
+        SwitchRow(
+            "Read replies aloud after you speak", speakAfterVoice, onSpeakAfterVoice,
+            subtitle = "Send by voice, hear the answer. Typed messages stay silent.",
+        )
 
         Spacer(Modifier.height(24.dp))
         SectionLabel("Tools the model can use")

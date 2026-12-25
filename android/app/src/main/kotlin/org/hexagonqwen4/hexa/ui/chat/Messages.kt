@@ -47,6 +47,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
@@ -199,6 +201,8 @@ class MessageActions(
     val onSpeak: (ChatMessage) -> Unit = {},
     val onShare: (String) -> Unit = {},
     val onDetails: (ChatMessage) -> Unit = {},
+    /** Regenerate with thinking switched on (true) or off (false). */
+    val onRetryThinking: (Boolean) -> Unit = {},
 )
 
 @Composable
@@ -263,6 +267,18 @@ fun AssistantBlock(
                             leadingIcon = { Icon(Icons.Outlined.Share, null) },
                             onClick = { more = false; actions.onShare(msg.text) },
                         )
+                        if (isLast && canRegenerate) {
+                            DropdownMenuItem(
+                                text = { Text("Retry, thinking deeply") },
+                                leadingIcon = { Icon(Icons.Outlined.Lightbulb, null) },
+                                onClick = { more = false; actions.onRetryThinking(true) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Retry without thinking") },
+                                leadingIcon = { Icon(Icons.Outlined.Bolt, null) },
+                                onClick = { more = false; actions.onRetryThinking(false) },
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Details") },
                             leadingIcon = { Icon(Icons.Outlined.Info, null) },

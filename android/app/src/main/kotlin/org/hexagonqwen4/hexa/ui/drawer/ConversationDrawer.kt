@@ -63,6 +63,12 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import org.hexagonqwen4.hexa.ui.common.HexaIconButton
@@ -88,6 +94,7 @@ fun ConversationDrawer(
     onQuery: (String) -> Unit = {},
     initialQuery: String = "",
     onOpenHit: (ChatText.Hit, String) -> Unit = { h, _ -> onSelect(h.sessionId) },
+    replyingId: String? = null,
 ) {
     val c = Hexa.colors
     val query = rememberTextFieldState(initialQuery)
@@ -103,7 +110,7 @@ fun ConversationDrawer(
     val byId = remember(sessions) { sessions.associateBy { it.id } }
     val titleIds = filtered.mapTo(HashSet()) { it.id }
     val messageHits = if (q.length < 2) emptyList() else searchHits.filter { it.sessionId !in titleIds && byId.containsKey(it.sessionId) }
-    val menu = RowMenu(onRename, onArchive, onDelete, onPin, onShare, onExport)
+    val menu = RowMenu(onRename, onArchive, onDelete, onPin, onShare, onExport, replyingId)
 
     Column(
         Modifier
@@ -233,6 +240,7 @@ private class RowMenu(
     val onPin: (SessionRow, Boolean) -> Unit,
     val onShare: (SessionRow) -> Unit,
     val onExport: (SessionRow) -> Unit,
+    val replyingId: String?,
 )
 
 @Composable
@@ -307,7 +315,9 @@ private fun SessionItem(
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Text(
+            if (row.id == menuActions.replyingId) {
+                ReplyingDot()
+            } else Text(
                 if (timeOnly) java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(row.updatedAt))
                 else SessionStore.formatRelativeTime(row.updatedAt),
                 style = HexaType.caption, color = c.inkFaint,
@@ -337,6 +347,22 @@ private fun SessionItem(
             )
         }
     }
+}
+
+/** A softly pulsing dot where the time would be: this chat's reply is still being written. */
+@Composable
+private fun ReplyingDot() {
+    val c = Hexa.colors
+    val t = rememberInfiniteTransition(label = "replying")
+    val a by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "replyingAlpha")
+    Box(
+        Modifier
+            .semantics { contentDescription = "Replying" }
+            .size(10.dp)
+            .graphicsLayer { alpha = a }
+            .clip(androidx.compose.foundation.shape.CircleShape)
+            .background(c.stateWarm)
+    )
 }
 
 private fun groupByDay(rows: List<SessionRow>): List<Pair<String, List<SessionRow>>> {

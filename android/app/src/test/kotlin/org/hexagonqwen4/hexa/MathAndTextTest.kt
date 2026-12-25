@@ -67,6 +67,9 @@ class MathParsingTest {
         assertTrue(InlineParser.parse("It costs \$5 and \$10.").none { it is Inline.Math })
         assertTrue(InlineParser.parse("Between \$5-\$10 a month").none { it is Inline.Math })
         assertTrue(InlineParser.parse("Pay \$ 20 now \$").none { it is Inline.Math })
+        assertTrue(InlineParser.parse("Set \$HOME/\$USER first").none { it is Inline.Math })
+        assertTrue(InlineParser.parse("Area is \$A = \\pi r^2\$.").any { it is Inline.Math })
+        assertTrue(InlineParser.parse("Segment \$AB\$ is 5").any { it is Inline.Math })
     }
 
     @Test fun parenAndBracketForms() {

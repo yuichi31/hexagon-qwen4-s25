@@ -398,6 +398,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         send(CONTINUE_PROMPT)
     }
 
+    /** Regenerate with a different thinking level; the choice sticks for later messages too. */
+    fun retryThinking(deep: Boolean) {
+        prefs.setReasoning(if (deep) org.hexagonqwen4.hexa.data.Reasoning.High else org.hexagonqwen4.hexa.data.Reasoning.Off)
+        regenerate()
+    }
+
     /** Regenerate the last reply: rewind the engine one turn, then ask again. */
     fun regenerate() {
         val st = _state.value

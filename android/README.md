@@ -38,12 +38,45 @@ minSdk 31, targetSdk 36. No Room/OkHttp: chats stay in the existing `files/sessi
 | Auto-scroll fought you | Sticks to the bottom only while you're at the bottom. Drag up and it lets go at once; scroll back down or tap ↓ to re-attach |
 | Status banner | Engine pill: gray off, amber loading, green warm (live tok/s while writing), blue when the laptop is using it |
 
+### New in 2.1
+
+Everything here is UI only: the engine, its HTTP contract and the C side are untouched.
+
+- **Talk and listen.** The send button is a mic while the message box is empty: offline
+  dictation through the phone's on-device recognizer (falls back to the default one if the
+  on-device pack lacks your language). Every reply has **Read aloud** (offline TTS; code blocks
+  and tables are announced, not spelled out). Send a message by voice and the reply is read back
+  automatically, so a whole conversation can be hands-free (Settings › Replies to turn off).
+- **Get things in.** + offers Photo (system photo picker), Camera (via `FileProvider`, no camera
+  permission) or File. Paste a screenshot or insert an image from the keyboard and it becomes the
+  attachment. **Share to Hexa** from any app (text, links, images, PDF, Word): it opens a new chat
+  with the text in the composer and the file attached.
+- **Get things out.** Share a reply, or long-press a chat in the drawer to **Share** it or
+  **Export as Markdown** (with thinking, tools and plan in collapsible `<details>`).
+- **Find and keep chats.** Search matches message text as well as titles ("In messages", with the
+  match highlighted); tapping a hit opens the chat on that message and flashes it. **Pin** chats to
+  the top. A pulsing dot marks the chat whose reply is still being written.
+- **Long replies, pocket-friendly.** A notification when a reply finishes or a tool needs your OK
+  while Hexa is in the background (tap to open that chat), a haptic tick when a reply lands and
+  a nudge when approval is needed, unsent text saved per chat, and the model sheet shows battery
+  and heat with advice when the phone is throttling.
+- **Better replies to work with.** **Continue** on a stopped reply (the engine still holds what
+  it wrote), **Retry, thinking deeply / without thinking** from the ⋯ menu, **Details** (prefill and
+  decode speed, tokens, thinking and writing time). The speed line shortens to decode-only when it
+  doesn't fit.
+- **Math.** `$…$`, `\(…\)`, `$$…$$` and `\[…\]` render as readable Unicode (x², ½, √(b²−4ac),
+  ∑ᵢ₌₁ⁿ, ℝ). Prices like "$5 and $10" and shell variables stay as written.
+- **Comfort.** Chat text size (Small to Larger, messages only), a centred 760 dp column on
+  tablets, foldables and landscape, launcher shortcuts (New chat, Speak, Research, Start model),
+  and a one-time **What's new** sheet after updating (also in Settings).
+- **Multi-chat clarity.** While a reply runs in another chat, the composer says where, with Open.
+
 ### Screens
 
 - **Chat.** Full-width Markdown replies (headings, lists, tables, quotes, syntax-highlighted code
   with Copy), right-aligned prompts. Thinking shows as a three-line live window that folds into
   "Thought for 4.2s" when the answer starts. Tool calls appear as rows you can expand; writes and
-  non-read-only shell commands ask first, inline. Under the last reply: Copy, Regenerate, Edit.
+  non-read-only shell commands ask first, inline. Under the last reply: Copy, Read aloud, Regenerate, Edit, ⋯.
   Long-press a prompt for Copy / Edit.
 - **Composer.** Attach (image or document), Thinking off / briefly / deeply (`think` +
   `max_thinking_tokens` 1024 for "briefly"), and a Send button that becomes Stop while generating.
@@ -141,11 +174,16 @@ app/src/main/kotlin/org/hexagonqwen4/hexa/
   data/Prefs.kt              preferences (same hexa_prefs keys as before)
   engine/EngineController.kt HexaBackendClient: observeStatus / startEngine / killEngine / streamChat / rewind
   engine/EngineNotifications.kt
-  chat/ChatViewModel.kt      sessions, attachments, send / stop / regenerate / edit
+  chat/ChatViewModel.kt      sessions, attachments, send / stop / regenerate / edit / continue, search, share-in
+  chat/ChatText.kt           Markdown export, read-aloud text, search snippets (pure, unit-tested)
+  chat/Speaker.kt            offline text-to-speech
+  engine/ReplyNotifications.kt  reply-ready and needs-approval notifications
   chat/TurnRunner.kt         one turn: stream, tool rounds, approvals, plan + skill tools, 50 ms snapshots
   skills/Skills.kt           SKILL.md parser, plan checklist parser
   skills/Harness.kt          system prompt (skill index, planning, tool schemas), skill injection
   skills/SkillRegistry.kt    built-in (assets/skills) + workspace skills, enable/disable, customize
+  ui/markdown/TexText.kt     LaTeX to Unicode for math
+  ui/chat/VoiceInput.kt      offline dictation
   ui/...                     Compose screens (chat, markdown, engine, drawer, settings, workspace)
 app/src/main/java/...        unchanged helpers: AgentTools, WebTools, FileTools, ShizukuBridge,
                              DocumentParser, ImageHelper, SessionStore, WorkspaceStore, EngineService
@@ -154,7 +192,7 @@ app/src/main/java/...        unchanged helpers: AgentTools, WebTools, FileTools,
 ## Tests
 
 ```bash
-./gradlew testDebugUnitTest            # Markdown, SSE protocol, HTTP client vs a fake engine, turn loop, skills, plans
+./gradlew testDebugUnitTest            # Markdown, math, SSE protocol, HTTP client vs a fake engine, turn loop, skills, plans, export/speech/search
 ./gradlew updateDebugScreenshotTest    # renders the screens to app/src/screenshotTestDebug/reference
 ./gradlew validateDebugScreenshotTest  # compares against those renders
 ```

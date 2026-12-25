@@ -28,15 +28,23 @@ class VoiceInput(private val ctx: Context) {
         private set
     private var rec: SpeechRecognizer? = null
 
-    val available: Boolean
-        get() = SpeechRecognizer.isRecognitionAvailable(ctx) ||
-            (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx))
+    /** Asked once: it's a package query, too slow to repeat on every recomposition. */
+    val available: Boolean by lazy {
+        runCatching {
+            SpeechRecognizer.isRecognitionAvailable(ctx) ||
+                (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx))
+        }.getOrDefault(false)
+    }
+
+    /** Set when the on-device recognizer lacks this language; later tries go straight to the default one. */
+    private var skipOnDevice = false
 
     /** [onText] gets live partial text (final = false) and the finished text (final = true). [onError] gets a readable reason. */
     fun start(onText: (String, Boolean) -> Unit, onError: (String) -> Unit) {
         if (listening) return
+        val onDevice = !skipOnDevice && Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
         val r = try {
-            if (Build.VERSION.SDK_INT >= 31 && SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)) {
+            if (onDevice) {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
             } else {
                 SpeechRecognizer.createSpeechRecognizer(ctx)
@@ -55,12 +63,20 @@ class VoiceInput(private val ctx: Context) {
             override fun onError(error: Int) {
                 listening = false
                 level = 0f
+                // The on-device engine has no pack for this language: try the phone's default recognizer once.
+                if (onDevice && (error == ERROR_LANGUAGE_NOT_SUPPORTED || error == ERROR_LANGUAGE_UNAVAILABLE)) {
+                    skipOnDevice = true
+                    start(onText, onError)
+                    return
+                }
                 onError(when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "Didn't catch that. Tap the mic and try again."
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Hexa needs microphone access for voice input."
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_SERVER ->
                         "Voice input needs the offline speech pack. Download it in your phone's speech settings."
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Voice input is busy. Try again in a moment."
+                    ERROR_LANGUAGE_NOT_SUPPORTED, ERROR_LANGUAGE_UNAVAILABLE ->
+                        "Your phone has no offline speech pack for this language. Add one in its speech settings."
                     else -> "Voice input stopped (error $error)."
                 })
             }
@@ -91,6 +107,12 @@ class VoiceInput(private val ctx: Context) {
         rec?.destroy()
         rec = null
         listening = false
+    }
+
+    private companion object {
+        // SpeechRecognizer constants added in API 31, inlined so older SDK stubs aren't needed.
+        const val ERROR_LANGUAGE_NOT_SUPPORTED = 12
+        const val ERROR_LANGUAGE_UNAVAILABLE = 13
     }
 
     private fun best(b: Bundle?): String? =

@@ -89,6 +89,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.FlowPreview
 import org.hexagonqwen4.hexa.chat.ChatMessage
 import org.hexagonqwen4.hexa.chat.ChatViewModel
@@ -209,11 +211,14 @@ fun ChatScreen(vm: ChatViewModel) {
     // Voice input: offline dictation into the composer.
     val voice = rememberVoiceInput()
     var voiceBase by remember { mutableStateOf("") }
+    // Hands-free: a message that came from the mic gets its reply read aloud (Settings can turn this off).
+    var draftFromVoice by remember { mutableStateOf(false) }
+    var awaitingSpokenReply by remember { mutableStateOf(false) }
     val startVoice: () -> Unit = {
         val t = input.text.toString()
         voiceBase = if (t.isNotBlank() && !t.endsWith(" ") && !t.endsWith("\n")) "$t " else t
         voice.start(
-            onText = { heard, _ -> input.setTextAndPlaceCursorAtEnd(voiceBase + heard) },
+            onText = { heard, final -> input.setTextAndPlaceCursorAtEnd(voiceBase + heard); if (final) draftFromVoice = true },
             onError = { msg -> scope.launch { snackbar.showSnackbar(msg) } },
         )
     }
@@ -242,6 +247,7 @@ fun ChatScreen(vm: ChatViewModel) {
             },
             onShare = { text -> shareText(ctx, text, null) },
             onDetails = { m -> detailsFor = m },
+            onRetryThinking = vm::retryThinking,
         )
     }
 
@@ -292,8 +298,19 @@ fun ChatScreen(vm: ChatViewModel) {
     val view = LocalView.current
     var wasGenerating by remember { mutableStateOf(false) }
     LaunchedEffect(state.generating) {
-        if (wasGenerating && !state.generating) view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        if (wasGenerating && !state.generating) {
+            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+            if (awaitingSpokenReply && vm.prefs.speakAfterVoice.value) {
+                state.messages.lastOrNull()?.takeIf { !it.isUser && it.text.isNotEmpty() && it.error == null }
+                    ?.let { vm.speaker.toggle(it.id, it.text) }
+            }
+            awaitingSpokenReply = false
+        }
         wasGenerating = state.generating
+    }
+    // A tool asking for your OK gets a nudge you can feel, since the reply is paused until you answer.
+    LaunchedEffect(Unit) {
+        vm.live.map { it?.approval != null }.distinctUntilChanged().collect { if (it) view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
     }
     val hotNow = engine.device.hot && state.generating
     LaunchedEffect(hotNow) {
@@ -317,7 +334,11 @@ fun ChatScreen(vm: ChatViewModel) {
     }
 
     val send: () -> Unit = {
+        if (voice.listening) voice.stop()
         if (vm.send(input.text.toString())) {
+            awaitingSpokenReply = draftFromVoice
+            draftFromVoice = false
+            vm.speaker.stop()
             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             input.clearText()
             follow.value = true
@@ -348,6 +369,7 @@ fun ChatScreen(vm: ChatViewModel) {
                             searchHits = searchHits,
                             onQuery = vm::searchChats,
                             onOpenHit = { hit, q -> vm.selectSession(hit.sessionId, q); scope.launch { drawer.close() } },
+                            replyingId = state.generatingSessionId?.takeIf { state.generating },
                             onOpenSettings = { scope.launch { drawer.close() }; sheet = Sheet.Settings },
                             onOpenWorkspace = { scope.launch { drawer.close() }; workspaceOpen = true },
                         )
@@ -406,6 +428,7 @@ fun ChatScreen(vm: ChatViewModel) {
                         busyElsewhere = state.generatingSessionId?.takeIf { state.generating && it != state.sessionId }
                             ?.let { gid -> sessions.firstOrNull { it.id == gid }?.title ?: "another chat" },
                         onOpenBusy = { state.generatingSessionId?.let { vm.selectSession(it) } },
+                        onPasteImage = vm::attach,
                         modifier = Modifier
                             .align(Alignment.CenterHorizontally)
                             .widthIn(max = 800.dp)
@@ -449,6 +472,7 @@ fun ChatScreen(vm: ChatViewModel) {
                             val theme by vm.prefs.theme.collectAsStateWithLifecycle()
                             val loopPref by vm.prefs.loopMode.collectAsStateWithLifecycle()
                             val textSize by vm.prefs.textSize.collectAsStateWithLifecycle()
+                            val speakAfterVoice by vm.prefs.speakAfterVoice.collectAsStateWithLifecycle()
                             val active = remember(sheet, skills) {
                             val custom = vm.workspace.isSystemEnabled() && vm.workspace.readSystemPrompt().isNotBlank()
                             (if (custom) 1 else 0) + skills.size
@@ -467,6 +491,7 @@ fun ChatScreen(vm: ChatViewModel) {
                                 onLoop = vm::setLoop,
                                 onOpenWorkspace = { sheet = null; workspaceOpen = true },
                                 textSize = textSize, onTextSize = vm.prefs::setTextSize,
+                                speakAfterVoice = speakAfterVoice, onSpeakAfterVoice = vm.prefs::setSpeakAfterVoice,
                                 onWhatsNew = { sheet = Sheet.WhatsNew },
                             )
                         }
