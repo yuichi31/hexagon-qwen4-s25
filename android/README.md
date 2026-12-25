@@ -52,7 +52,9 @@ Everything here is UI only: the engine, its HTTP contract and the C side are unt
   attachment. **Share to Hexa** from any app (text, links, images, PDF, Word): it opens a new chat
   with the text in the composer and the file attached.
 - **Get things out.** Share a reply, or long-press a chat in the drawer to **Share** it or
-  **Export as Markdown** (with thinking, tools and plan in collapsible `<details>`).
+  **Export as Markdown** (with thinking, tools and plan in collapsible `<details>`). Code blocks
+  have **Save**: the file name comes from the model's first-line comment (`# app.py`) or the
+  language (`snippet.rs`). Tap a sent photo to view it full screen with pinch zoom.
 - **Find and keep chats.** Search matches message text as well as titles ("In messages", with the
   match highlighted); tapping a hit opens the chat on that message and flashes it. **Pin** chats to
   the top. A pulsing dot marks the chat whose reply is still being written.
@@ -70,6 +72,9 @@ Everything here is UI only: the engine, its HTTP contract and the C side are unt
   tablets, foldables and landscape, launcher shortcuts (New chat, Speak, Research, Start model),
   and a one-time **What's new** sheet after updating (also in Settings).
 - **Multi-chat clarity.** While a reply runs in another chat, the composer says where, with Open.
+- **Speed in this chat.** The model sheet shows average writing and reading speed for the chat
+  and a sparkline of each reply's writing speed (touch to read any point), next to the existing
+  per-stage breakdown of the last reply.
 
 ### Screens
 
