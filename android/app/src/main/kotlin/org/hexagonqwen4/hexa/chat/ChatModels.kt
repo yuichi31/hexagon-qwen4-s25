@@ -2,6 +2,8 @@ package org.hexagonqwen4.hexa.chat
 
 import androidx.compose.runtime.Immutable
 import org.hexagonqwen4.hexa.SessionStore
+import org.hexagonqwen4.hexa.skills.PlanParser
+import org.hexagonqwen4.hexa.skills.PlanStep
 
 @Immutable
 data class ToolStep(
@@ -30,6 +32,13 @@ data class ChatMessage(
     val stopped: Boolean = false,
     /** False when the engine never finished this turn (nothing to rewind). */
     val committed: Boolean = true,
+    /** User turn: skill picked by chip or /command, whether its playbook was sent, fresh context. */
+    val skillId: String? = null,
+    val skillInjected: Boolean = false,
+    val freshContext: Boolean = false,
+    /** Assistant turn: skill the model loaded itself, and its plan checklist. */
+    val loadedSkill: String? = null,
+    val plan: List<PlanStep> = emptyList(),
     /** Set on a failed reply; not persisted. */
     val error: String? = null,
 ) {
@@ -43,6 +52,11 @@ data class ChatMessage(
             it.tokens = tokens
             it.stopped = stopped
             it.committed = committed
+            it.skillId = skillId
+            it.skillInjected = skillInjected
+            it.freshContext = freshContext
+            it.loadedSkill = loadedSkill
+            it.plan = if (plan.isEmpty()) null else PlanParser.encode(plan)
         }
     }
 
@@ -69,6 +83,11 @@ data class ChatMessage(
                 loopTAvg = m.loopTAvg,
                 stopped = m.stopped,
                 committed = m.committed,
+                skillId = m.skillId,
+                skillInjected = m.skillInjected,
+                freshContext = m.freshContext,
+                loadedSkill = m.loadedSkill,
+                plan = PlanParser.decode(m.plan),
             )
         }
     }
@@ -103,6 +122,7 @@ data class LiveTurn(
     val phase: LivePhase = LivePhase.Connecting,
     val approval: ApprovalRequest? = null,
     val liveTokS: Double = 0.0,
+    val plan: List<PlanStep> = emptyList(),
 )
 
 sealed interface Attachment {
@@ -143,6 +163,7 @@ object Prompts {
         label.startsWith("Search files") -> "search_files"
         label.startsWith("Write file") -> "write_file"
         label.startsWith("Shell") -> "shell"
+        label.startsWith("Using skill") -> "skill"
         else -> "tool"
     }
 }

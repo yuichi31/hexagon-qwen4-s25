@@ -60,6 +60,56 @@ minSdk 31, targetSdk 36. No Room/OkHttp: chats stay in the existing `files/sessi
 - **Outside the app.** The persistent notification shows the model state with a one-tap
   **Kill model** (or **Start model**) action, and there's a **Qwen4** Quick Settings tile.
 
+### Skills and the agent harness
+
+Five built-in skills ship in `app/src/main/assets/skills/` as Claude-style `SKILL.md` files:
+
+| Skill | Command | What it does |
+|---|---|---|
+| Deep research | `/research` | Plans, runs 2-4 searches, reads the best 2-4 pages, writes a cited report. Offline it searches your files instead and says so. Up to 16 tool rounds. |
+| Socratic tutor | `/tutor` | Diagnoses your level, then teaches by asking one question at a time with a 0-5 skill map (adapted from Jane Street's MIT-licensed skill). |
+| Design | `/design` | Critiques or designs screens, flows and copy from the end user's side; can write an HTML mockup with a **Preview** button (offline WebView, network blocked). |
+| Writing editor | `/edit` | Tightens drafts, emails and cover letters without changing your voice. |
+| Offline travel kit | `/travel` | Itineraries, packing lists, phrasebooks, jet lag and time-zone maths, flagged where facts may be stale. |
+
+How you use them:
+- **Skills chip** in the composer, **`/command`** typed at the start of a message (suggestions appear as
+  you type `/`), or the shortcuts on an empty chat. A picked skill stays on for that chat until you
+  clear it.
+- **Automatic**: with no skill picked, the model sees a one-line index of skills and calls
+  `load_skill` when a request clearly fits. The chip then shows which skill it chose.
+
+How the harness keeps this cheap at ~54 tok/s prefill:
+- **Lazy loading.** The system prompt carries only `name: description` per skill (~25 tokens
+  each). A playbook (600-700 tokens) is sent once, when first used, and tracked per chat so it
+  is never re-sent while the engine still holds it (including across Regenerate/Edit rewinds and
+  Reset context).
+- **Plan + todo.** An `update_plan` tool lets the model post a checklist (`[x]` done, `[>]` in
+  progress, `[ ]` pending). It renders as a live Plan card above the reply and is saved with it.
+- **Round budgets.** Each skill can raise the tool-round cap for a turn (`max_rounds`), so deep
+  research isn't cut off at the default 8.
+- A `[Status]` line tells the model whether it is online and which tools work, so research and
+  travel fall back cleanly on the plane.
+
+Writing your own: **Settings → Instructions and skills → New skill** creates a file in
+`Documents/Hexa/skills/` from this template (or tap a built-in and choose **Customize a copy**):
+
+```markdown
+---
+name: meeting-notes            # id used by load_skill
+description: Turns rough notes into decisions and action items.   # what the model sees in the index
+command: notes                 # /notes
+think: off                     # optional: off | low | high
+max_rounds: 4                  # optional tool-round budget
+mode: always                   # optional: keep it in the system prompt instead of loading on demand
+---
+# Meeting notes
+Steps, rules and output format…
+```
+
+A file with the same `name` as a built-in replaces it. Plain Markdown files without a header still
+work: the first heading becomes the title and the first sentence the description.
+
 ### How the engine controls map to HEXA-SRV
 
 | UI | Endpoint |
@@ -92,7 +142,10 @@ app/src/main/kotlin/org/hexagonqwen4/hexa/
   engine/EngineController.kt HexaBackendClient: observeStatus / startEngine / killEngine / streamChat / rewind
   engine/EngineNotifications.kt
   chat/ChatViewModel.kt      sessions, attachments, send / stop / regenerate / edit
-  chat/TurnRunner.kt         one turn: stream, tool rounds, approvals, 50 ms snapshots
+  chat/TurnRunner.kt         one turn: stream, tool rounds, approvals, plan + skill tools, 50 ms snapshots
+  skills/Skills.kt           SKILL.md parser, plan checklist parser
+  skills/Harness.kt          system prompt (skill index, planning, tool schemas), skill injection
+  skills/SkillRegistry.kt    built-in (assets/skills) + workspace skills, enable/disable, customize
   ui/...                     Compose screens (chat, markdown, engine, drawer, settings, workspace)
 app/src/main/java/...        unchanged helpers: AgentTools, WebTools, FileTools, ShizukuBridge,
                              DocumentParser, ImageHelper, SessionStore, WorkspaceStore, EngineService
@@ -101,7 +154,7 @@ app/src/main/java/...        unchanged helpers: AgentTools, WebTools, FileTools,
 ## Tests
 
 ```bash
-./gradlew testDebugUnitTest            # Markdown, SSE protocol, HTTP client vs a fake engine, turn loop
+./gradlew testDebugUnitTest            # Markdown, SSE protocol, HTTP client vs a fake engine, turn loop, skills, plans
 ./gradlew updateDebugScreenshotTest    # renders the screens to app/src/screenshotTestDebug/reference
 ./gradlew validateDebugScreenshotTest  # compares against those renders
 ```

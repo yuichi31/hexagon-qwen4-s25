@@ -64,6 +64,12 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.hexagonqwen4.hexa.WorkspaceStore
+import org.hexagonqwen4.hexa.skills.Skill
+import org.hexagonqwen4.hexa.skills.SkillParser
+import org.hexagonqwen4.hexa.skills.SkillRegistry
+import org.hexagonqwen4.hexa.ui.markdown.MarkdownText
+import org.hexagonqwen4.hexa.ui.skills.skillIcon
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.hexagonqwen4.hexa.ui.common.HexaIconButton
 import org.hexagonqwen4.hexa.ui.common.PrimaryButton
 import org.hexagonqwen4.hexa.ui.common.SectionLabel
@@ -71,31 +77,77 @@ import org.hexagonqwen4.hexa.ui.common.SwitchRow
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaType
 
-/** Custom instructions (system.md) and skill files (skills folder), applied when a chat starts. */
+/** Custom instructions (system.md) and skills: built-in playbooks plus your own files in the skills folder. */
 @Composable
-fun WorkspaceScreen(workspace: WorkspaceStore, onBack: () -> Unit) {
+fun WorkspaceScreen(workspace: WorkspaceStore, registry: SkillRegistry, onBack: () -> Unit) {
     var editing by remember { mutableStateOf<String?>(null) }
+    var viewing by remember { mutableStateOf<String?>(null) }
     val e = editing
+    val v = viewing
     // Full-screen layer: swallow touches so nothing underneath reacts.
     Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
-        if (e != null) {
-            SkillEditor(workspace, e, onBack = { editing = null })
-        } else {
-            WorkspaceHome(workspace, onBack, onEdit = { editing = it })
+        when {
+            e != null -> SkillEditor(workspace, e, onBack = { editing = null; registry.refresh() })
+            v != null -> BuiltInViewer(registry, v, onBack = { viewing = null }, onCustomize = { file -> viewing = null; editing = file })
+            else -> WorkspaceHome(workspace, registry, onBack, onEdit = { editing = it }, onView = { viewing = it })
+        }
+    }
+}
+
+@Composable
+private fun BuiltInViewer(registry: SkillRegistry, id: String, onBack: () -> Unit, onCustomize: (String) -> Unit) {
+    val c = Hexa.colors
+    val scope = rememberCoroutineScope()
+    BackHandler(onBack = onBack)
+    val skill = remember(id) { registry.find(id) }
+    val body = remember(id) { registry.builtInSource(id)?.let { SkillParser.split(it).body } ?: "" }
+    Column(Modifier.fillMaxSize().background(c.bg).statusBarsPadding().navigationBarsPadding()) {
+        TopRow(skill?.title ?: id, onBack)
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
+            Text(skill?.description ?: "", style = HexaType.small, color = c.inkMuted)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "/${skill?.command ?: id}" + (skill?.think?.let { " · thinking ${it.label.lowercase()}" } ?: "") + " · up to ${skill?.maxRounds ?: 8} tool rounds",
+                style = HexaType.caption, color = c.inkFaint,
+            )
+            Spacer(Modifier.height(16.dp))
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.surface).border(1.dp, c.line, RoundedCornerShape(16.dp)).padding(16.dp)) {
+                MarkdownText(body, streaming = false)
+            }
+            Spacer(Modifier.height(24.dp))
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            PrimaryButton("Customize a copy", onClick = {
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) { registry.customize(id) }
+                    if (file != null) onCustomize(file)
+                }
+            }, modifier = Modifier.fillMaxWidth())
+            Text(
+                "Your copy goes in the skills folder and replaces the built-in until you delete it.",
+                style = HexaType.caption, color = c.inkFaint, modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+            )
         }
     }
 }
 
 @OptIn(FlowPreview::class)
 @Composable
-private fun WorkspaceHome(workspace: WorkspaceStore, onBack: () -> Unit, onEdit: (String) -> Unit) {
+private fun WorkspaceHome(
+    workspace: WorkspaceStore,
+    registry: SkillRegistry,
+    onBack: () -> Unit,
+    onEdit: (String) -> Unit,
+    onView: (String) -> Unit,
+) {
     val c = Hexa.colors
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     BackHandler(onBack = onBack)
 
     var refresh by remember { mutableIntStateOf(0) }
-    LifecycleResumeEffect(Unit) { workspace.ensureStructure(); refresh++; onPauseOrDispose { } }
+    LifecycleResumeEffect(Unit) { workspace.ensureStructure(); registry.refresh(); refresh++; onPauseOrDispose { } }
+    val allSkills by registry.skills.collectAsStateWithLifecycle()
     val sysState = rememberTextFieldState()
     var loaded by remember { mutableStateOf(false) }
     var sysOn by remember { mutableStateOf(workspace.isSystemEnabled()) }
@@ -111,7 +163,8 @@ private fun WorkspaceHome(workspace: WorkspaceStore, onBack: () -> Unit, onEdit:
             saved = true
         }
     }
-    val skills = remember(refresh) { workspace.listSkills() }
+    val builtIns = allSkills.filter { it.builtIn }
+    val mine = allSkills.filter { !it.builtIn }
     val external = remember(refresh) { workspace.hasExternalAccess() }
 
     Column(
@@ -153,9 +206,20 @@ private fun WorkspaceHome(workspace: WorkspaceStore, onBack: () -> Unit, onEdit:
                 style = HexaType.caption, color = c.inkFaint, modifier = Modifier.padding(top = 6.dp, start = 4.dp),
             )
 
-            Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(28.dp))
+            SectionLabel("Skills")
+            Text(
+                "Skills load only when used, so they don't slow replies down. Pick one with the Skills chip or by typing / in the message box. " +
+                    "The model can also pick one itself when your request clearly fits.",
+                style = HexaType.small, color = c.inkMuted, modifier = Modifier.padding(bottom = 8.dp),
+            )
+            builtIns.forEach { s ->
+                SkillRow(s, subtitle = s.description, onClick = { onView(s.id) }, onToggle = { on -> registry.setEnabled(s, on) })
+            }
+
+            Spacer(Modifier.height(20.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionLabel("Skills", Modifier.weight(1f))
+                SectionLabel("Your skills", Modifier.weight(1f))
                 Row(
                     Modifier.clip(RoundedCornerShape(12.dp)).clickable { newSkill = true }.padding(horizontal = 10.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -165,36 +229,19 @@ private fun WorkspaceHome(workspace: WorkspaceStore, onBack: () -> Unit, onEdit:
                     Text("New skill", style = HexaType.label, color = c.ink)
                 }
             }
-            if (skills.isEmpty()) {
+            if (mine.isEmpty()) {
                 Text(
-                    "Skills are reusable instruction files. Turn one on and it joins every new chat.",
+                    "Write your own playbook, or customize a built-in one. Files live in ${workspace.getDisplayPath()}/skills.",
                     style = HexaType.small, color = c.inkMuted, modifier = Modifier.padding(vertical = 8.dp),
                 )
             }
-            skills.forEach { s ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 60.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onEdit(s.fileName) }
-                        .padding(horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(s.title, style = HexaType.body, color = c.ink)
-                        Text(s.fileName, style = HexaType.caption, color = c.inkFaint)
-                    }
-                    var on by remember(s.fileName, refresh) { mutableStateOf(s.enabled) }
-                    Switch(
-                        checked = on,
-                        onCheckedChange = { on = it; workspace.setSkillEnabled(s.fileName, it) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = c.bg, checkedTrackColor = c.stateWarm, checkedBorderColor = c.stateWarm,
-                            uncheckedThumbColor = c.inkMuted, uncheckedTrackColor = c.raised, uncheckedBorderColor = c.line,
-                        ),
-                    )
-                }
+            mine.forEach { s ->
+                SkillRow(
+                    s,
+                    subtitle = (if (s.overridesBuiltIn) "Replaces the built-in · " else "") + "/${s.command} · ${s.fileName}",
+                    onClick = { s.fileName?.let(onEdit) },
+                    onToggle = { on -> registry.setEnabled(s, on) },
+                )
             }
             Spacer(Modifier.height(32.dp))
         }
@@ -211,8 +258,9 @@ private fun WorkspaceHome(workspace: WorkspaceStore, onBack: () -> Unit, onEdit:
                     val n = name.text.toString().trim()
                     if (n.isNotEmpty()) {
                         scope.launch {
-                            val item = withContext(Dispatchers.IO) { workspace.createSkill(n, "# $n\n\n") }
+                            val item = withContext(Dispatchers.IO) { workspace.createSkill(n, SkillParser.template(n)) }
                             newSkill = false
+                            registry.refresh()
                             refresh++
                             onEdit(item.fileName)
                         }
@@ -272,6 +320,36 @@ private fun SkillEditor(workspace: WorkspaceStore, fileName: String, onBack: () 
                 }) { Text("Delete", color = c.danger) }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun SkillRow(s: Skill, subtitle: String, onClick: () -> Unit, onToggle: (Boolean) -> Unit) {
+    val c = Hexa.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(skillIcon(s.id), null, tint = if (s.enabled) c.ink else c.inkFaint, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(s.title, style = HexaType.body, color = if (s.enabled) c.ink else c.inkMuted)
+            Text(subtitle, style = HexaType.caption, color = c.inkFaint, maxLines = 2)
+        }
+        Spacer(Modifier.width(8.dp))
+        Switch(
+            checked = s.enabled,
+            onCheckedChange = onToggle,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = c.bg, checkedTrackColor = c.stateWarm, checkedBorderColor = c.stateWarm,
+                uncheckedThumbColor = c.inkMuted, uncheckedTrackColor = c.raised, uncheckedBorderColor = c.line,
+            ),
         )
     }
 }

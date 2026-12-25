@@ -43,6 +43,13 @@ public final class SessionStore {
         public boolean stopped;
         /** The engine finished this turn (so its checkpoint rotated and a rewind undoes exactly it). */
         public boolean committed = true;
+        /** Harness: skill picked for a user turn, whether its playbook was sent, fresh-context turn. */
+        public String skillId;
+        public boolean skillInjected;
+        public boolean freshContext;
+        /** Harness: skill the model loaded during an assistant turn, and its plan checklist. */
+        public String loadedSkill;
+        public String plan;
 
         public Message(boolean isUser, String text, String think, double tokS) {
             this(isUser, text, think, tokS, null, null, 0.0);
@@ -196,7 +203,8 @@ public final class SessionStore {
         try {
             JSONArray arr = new JSONArray();
             for (Message m : list) {
-                if (!m.isUser && m.text.isEmpty() && !m.stopped && m.think.isEmpty() && m.toolLog.isEmpty()) continue;
+                if (!m.isUser && m.text.isEmpty() && !m.stopped && m.think.isEmpty() && m.toolLog.isEmpty()
+                        && (m.plan == null || m.plan.isEmpty())) continue;
                 JSONObject o = new JSONObject();
                 o.put("u", m.isUser);
                 o.put("t", m.text);
@@ -211,6 +219,11 @@ public final class SessionStore {
                 if (m.tokens > 0) o.put("tk", m.tokens);
                 if (m.stopped) o.put("st", true);
                 if (!m.committed) o.put("cm", false);
+                if (m.skillId != null) o.put("sk", m.skillId);
+                if (m.skillInjected) o.put("si", true);
+                if (m.freshContext) o.put("fc", true);
+                if (m.loadedSkill != null) o.put("ls", m.loadedSkill);
+                if (m.plan != null && !m.plan.isEmpty()) o.put("pl", m.plan);
                 arr.put(o);
             }
             writeAtomic(chatFile(id), arr.toString().getBytes(StandardCharsets.UTF_8));
@@ -249,6 +262,11 @@ public final class SessionStore {
                 m.tokens = o.optInt("tk", 0);
                 m.stopped = o.optBoolean("st", false);
                 m.committed = o.optBoolean("cm", true);
+                m.skillId = o.has("sk") ? o.optString("sk", null) : null;
+                m.skillInjected = o.optBoolean("si", false);
+                m.freshContext = o.optBoolean("fc", false);
+                m.loadedSkill = o.has("ls") ? o.optString("ls", null) : null;
+                m.plan = o.has("pl") ? o.optString("pl", null) : null;
                 out.add(m);
             }
         } catch (Exception ignored) {

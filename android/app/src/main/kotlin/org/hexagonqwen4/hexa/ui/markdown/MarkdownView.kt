@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -184,6 +185,16 @@ private fun CodeBlock(block: MdBlock.Code) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            val preview = LocalHtmlPreview.current
+            if (preview != null && block.closed && isPreviewable(block.lang)) {
+                TapTarget(onClick = { preview(block.code, block.lang) }, contentDescription = "Preview this mockup") {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp)) {
+                        Icon(Icons.Outlined.Visibility, contentDescription = null, tint = c.ink, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Preview", style = HexaType.caption, color = c.ink)
+                    }
+                }
+            }
             TapTarget(
                 onClick = { clipboard.setText(AnnotatedString(block.code)); copied = true },
                 contentDescription = if (copied) "Copied" else "Copy code",

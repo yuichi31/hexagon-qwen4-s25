@@ -5,6 +5,7 @@ import android.content.Context
 import org.hexagonqwen4.hexa.data.HexaHttp
 import org.hexagonqwen4.hexa.data.Prefs
 import org.hexagonqwen4.hexa.engine.EngineController
+import org.hexagonqwen4.hexa.skills.SkillRegistry
 
 /** Process-wide singletons: one engine controller shared by the UI, the service, and the QS tile. */
 class HexaApp : Application() {
@@ -16,12 +17,15 @@ class HexaApp : Application() {
         private set
     lateinit var workspace: WorkspaceStore
         private set
+    lateinit var skills: SkillRegistry
+        private set
 
     override fun onCreate() {
         super.onCreate()
         prefs = Prefs(this)
         sessions = SessionStore(this)
         workspace = WorkspaceStore(this)
+        skills = SkillRegistry(this, workspace)
         engine = EngineController(this, HexaHttp(), prefs)
     }
 

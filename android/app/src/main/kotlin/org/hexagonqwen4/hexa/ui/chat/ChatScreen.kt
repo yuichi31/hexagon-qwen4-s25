@@ -103,8 +103,15 @@ import org.hexagonqwen4.hexa.ui.settings.SettingsSheetContent
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaType
 import org.hexagonqwen4.hexa.ui.workspace.WorkspaceScreen
+import org.hexagonqwen4.hexa.skills.Skill
+import org.hexagonqwen4.hexa.ui.markdown.HtmlPreviewDialog
+import org.hexagonqwen4.hexa.ui.markdown.LocalHtmlPreview
+import org.hexagonqwen4.hexa.ui.skills.SkillStarters
+import org.hexagonqwen4.hexa.ui.skills.SkillsSheetContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.compose.LifecycleResumeEffect
 
-private enum class Sheet { Engine, Settings }
+private enum class Sheet { Engine, Settings, Skills }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -115,6 +122,9 @@ fun ChatScreen(vm: ChatViewModel) {
     val sessions by vm.sessions.collectAsStateWithLifecycle()
     val reasoning by vm.prefs.reasoning.collectAsStateWithLifecycle()
     val laptopPolicy by vm.prefs.laptopPolicy.collectAsStateWithLifecycle()
+    val allSkills by vm.skills.collectAsStateWithLifecycle()
+    val skills = remember(allSkills) { allSkills.filter { it.enabled } }
+    var previewHtml by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -152,6 +162,7 @@ fun ChatScreen(vm: ChatViewModel) {
         if (state.messages.isNotEmpty()) listState.scrollToItem(state.messages.lastIndex)
     }
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
+    LifecycleResumeEffect(Unit) { vm.refreshSkills(); onPauseOrDispose { } }
 
     val send: () -> Unit = {
         if (vm.send(input.text.toString())) {
@@ -160,126 +171,150 @@ fun ChatScreen(vm: ChatViewModel) {
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        ModalNavigationDrawer(
-            drawerState = drawer,
-            drawerContent = {
-                ModalDrawerSheet(
-                    drawerContainerColor = c.bg,
-                    drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
-                    windowInsets = WindowInsets(0),
-                ) {
-                    ConversationDrawer(
-                        sessions = sessions,
-                        currentId = state.sessionId,
-                        onSelect = { id -> vm.selectSession(id); scope.launch { drawer.close() } },
-                        onNewChat = { vm.newChat(); input.clearText(); scope.launch { drawer.close() } },
-                        onRename = { renameTarget = it },
-                        onArchive = { row, a -> vm.setArchived(row.id, a) },
-                        onDelete = { deleteTarget = it },
-                        onOpenSettings = { scope.launch { drawer.close() }; sheet = Sheet.Settings },
-                        onOpenWorkspace = { scope.launch { drawer.close() }; workspaceOpen = true },
-                    )
-                }
-            },
-        ) {
-            Column(Modifier.fillMaxSize().background(c.bg)) {
-                TopBar(
-                    engine = engine,
-                    onMenu = { scope.launch { drawer.open() } },
-                    onPill = { keyboard?.hide(); sheet = Sheet.Engine },
-                    onNewChat = { vm.newChat(); input.clearText() },
-                    newChatEnabled = state.messages.isNotEmpty(),
-                )
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ChatBody(vm, state, engine, listState, follow)
-                    Box(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(18.dp)
-                            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg)))
-                    )
-                    JumpToLatest(listState, follow, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
-                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 8.dp)) { data ->
-                        Snackbar(data, containerColor = c.raised, contentColor = c.ink, shape = RoundedCornerShape(14.dp))
+    CompositionLocalProvider(LocalHtmlPreview provides { code, lang -> previewHtml = code to lang }) {
+        Box(Modifier.fillMaxSize()) {
+            ModalNavigationDrawer(
+                drawerState = drawer,
+                drawerContent = {
+                    ModalDrawerSheet(
+                        drawerContainerColor = c.bg,
+                        drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+                        windowInsets = WindowInsets(0),
+                    ) {
+                        ConversationDrawer(
+                            sessions = sessions,
+                            currentId = state.sessionId,
+                            onSelect = { id -> vm.selectSession(id); scope.launch { drawer.close() } },
+                            onNewChat = { vm.newChat(); input.clearText(); scope.launch { drawer.close() } },
+                            onRename = { renameTarget = it },
+                            onArchive = { row, a -> vm.setArchived(row.id, a) },
+                            onDelete = { deleteTarget = it },
+                            onOpenSettings = { scope.launch { drawer.close() }; sheet = Sheet.Settings },
+                            onOpenWorkspace = { scope.launch { drawer.close() }; workspaceOpen = true },
+                        )
                     }
-                }
-                Composer(
-                    input = input,
-                    generating = state.generating,
-                    attachment = state.attachment,
-                    attachmentLoading = state.attachmentLoading,
-                    reasoning = reasoning,
-                    onReasoning = vm.prefs::setReasoning,
-                    laptopBusy = engine.phase == EnginePhase.Serving,
-                    laptopPolicy = laptopPolicy,
-                    onLaptopPolicy = vm.prefs::setLaptopPolicy,
-                    placeholder = if (state.contextResetPending) "Message Qwen4 (fresh context)" else "Message Qwen4",
-                    onAttach = { picker.launch(arrayOf("image/*", "text/*", "application/pdf", "application/json", "*/*")) },
-                    onClearAttachment = vm::clearAttachment,
-                    onSend = send,
-                    onStop = vm::stop,
-                    focusRequester = inputFocus,
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-                )
-            }
-        }
-
-        if (sheet != null) {
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = { sheet = null },
-                sheetState = sheetState,
-                containerColor = c.surface,
-                contentColor = c.ink,
-                scrimColor = c.scrim,
-                dragHandle = { BottomSheetDefaults.DragHandle(color = c.line) },
-                contentWindowInsets = { WindowInsets(0) },
+                },
             ) {
-                when (sheet) {
-                    Sheet.Engine -> {
-                        val idle by vm.prefs.idleKill.collectAsStateWithLifecycle()
-                        EngineSheetContent(
-                            ui = engine,
-                            idleKill = idle,
-                            onIdleKill = vm.prefs::setIdleKill,
-                            laptopPolicy = laptopPolicy,
-                            onLaptopPolicy = vm.prefs::setLaptopPolicy,
-                            canResetContext = state.messages.isNotEmpty() && !state.generating,
-                            onStart = vm::startModel,
-                            onKill = vm::killModel,
-                            onResetContext = vm::resetContext,
-                            onOpenSettings = { sheet = Sheet.Settings },
+                Column(Modifier.fillMaxSize().background(c.bg)) {
+                    TopBar(
+                        engine = engine,
+                        onMenu = { scope.launch { drawer.open() } },
+                        onPill = { keyboard?.hide(); sheet = Sheet.Engine },
+                        onNewChat = { vm.newChat(); input.clearText() },
+                        newChatEnabled = state.messages.isNotEmpty(),
+                    )
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        ChatBody(vm, state, engine, listState, follow, skills) { sk ->
+                            vm.pickSkill(sk)
+                            runCatching { inputFocus.requestFocus() }
+                            keyboard?.show()
+                        }
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(18.dp)
+                                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(c.bg.copy(alpha = 0f), c.bg)))
                         )
+                        JumpToLatest(listState, follow, Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
+                        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(horizontal = 16.dp, vertical = 8.dp)) { data ->
+                            Snackbar(data, containerColor = c.raised, contentColor = c.ink, shape = RoundedCornerShape(14.dp))
+                        }
                     }
-                    Sheet.Settings -> {
-                        val sampling by vm.prefs.sampling.collectAsStateWithLifecycle()
-                        val web by vm.prefs.web.collectAsStateWithLifecycle()
-                        val files by vm.prefs.files.collectAsStateWithLifecycle()
-                        val shell by vm.prefs.shell.collectAsStateWithLifecycle()
-                        val theme by vm.prefs.theme.collectAsStateWithLifecycle()
-                        val loopPref by vm.prefs.loopMode.collectAsStateWithLifecycle()
-                        val active = remember(sheet) { vm.workspace.countActiveInstructions() }
-                        SettingsSheetContent(
-                            ui = engine, generating = state.generating,
-                            sampling = sampling, onSampling = vm.prefs::setSampling,
-                            web = web, onWeb = vm.prefs::setWeb,
-                            files = files, onFiles = vm.prefs::setFiles,
-                            shell = shell, onShell = vm.prefs::setShell,
-                            theme = theme, onTheme = vm.prefs::setTheme,
-                            loopPref = loopPref,
-                            activeInstructions = active,
-                            onPrecision = vm::setPrecision,
-                            onMtp = vm::setMtp,
-                            onLoop = vm::setLoop,
-                            onOpenWorkspace = { sheet = null; workspaceOpen = true },
-                        )
-                    }
-                    null -> {}
+                    Composer(
+                        input = input,
+                        generating = state.generating,
+                        attachment = state.attachment,
+                        attachmentLoading = state.attachmentLoading,
+                        reasoning = reasoning,
+                        onReasoning = vm.prefs::setReasoning,
+                        laptopBusy = engine.phase == EnginePhase.Serving,
+                        laptopPolicy = laptopPolicy,
+                        onLaptopPolicy = vm.prefs::setLaptopPolicy,
+                        placeholder = when {
+                            state.contextResetPending -> "Message Qwen4 (fresh context)"
+                            state.activeSkill != null -> skillPlaceholder(state.activeSkill!!)
+                            else -> "Message Qwen4"
+                        },
+                        activeSkill = state.activeSkill,
+                        skills = skills,
+                        onPickSkill = vm::pickSkill,
+                        onOpenSkills = { keyboard?.hide(); sheet = Sheet.Skills },
+                        onAttach = { picker.launch(arrayOf("image/*", "text/*", "application/pdf", "application/json", "*/*")) },
+                        onClearAttachment = vm::clearAttachment,
+                        onSend = send,
+                        onStop = vm::stop,
+                        focusRequester = inputFocus,
+                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+                    )
                 }
             }
-        }
 
-        if (workspaceOpen) {
-            WorkspaceScreen(vm.workspace, onBack = { workspaceOpen = false })
+            if (sheet != null) {
+                val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ModalBottomSheet(
+                    onDismissRequest = { sheet = null },
+                    sheetState = sheetState,
+                    containerColor = c.surface,
+                    contentColor = c.ink,
+                    scrimColor = c.scrim,
+                    dragHandle = { BottomSheetDefaults.DragHandle(color = c.line) },
+                    contentWindowInsets = { WindowInsets(0) },
+                ) {
+                    when (sheet) {
+                        Sheet.Engine -> {
+                            val idle by vm.prefs.idleKill.collectAsStateWithLifecycle()
+                            EngineSheetContent(
+                                ui = engine,
+                                idleKill = idle,
+                                onIdleKill = vm.prefs::setIdleKill,
+                                laptopPolicy = laptopPolicy,
+                                onLaptopPolicy = vm.prefs::setLaptopPolicy,
+                                canResetContext = state.messages.isNotEmpty() && !state.generating,
+                                onStart = vm::startModel,
+                                onKill = vm::killModel,
+                                onResetContext = vm::resetContext,
+                                onOpenSettings = { sheet = Sheet.Settings },
+                            )
+                        }
+                        Sheet.Settings -> {
+                            val sampling by vm.prefs.sampling.collectAsStateWithLifecycle()
+                            val web by vm.prefs.web.collectAsStateWithLifecycle()
+                            val files by vm.prefs.files.collectAsStateWithLifecycle()
+                            val shell by vm.prefs.shell.collectAsStateWithLifecycle()
+                            val theme by vm.prefs.theme.collectAsStateWithLifecycle()
+                            val loopPref by vm.prefs.loopMode.collectAsStateWithLifecycle()
+                            val active = remember(sheet, skills) {
+                            val custom = vm.workspace.isSystemEnabled() && vm.workspace.readSystemPrompt().isNotBlank()
+                            (if (custom) 1 else 0) + skills.size
+                        }
+                            SettingsSheetContent(
+                                ui = engine, generating = state.generating,
+                                sampling = sampling, onSampling = vm.prefs::setSampling,
+                                web = web, onWeb = vm.prefs::setWeb,
+                                files = files, onFiles = vm.prefs::setFiles,
+                                shell = shell, onShell = vm.prefs::setShell,
+                                theme = theme, onTheme = vm.prefs::setTheme,
+                                loopPref = loopPref,
+                                activeInstructions = active,
+                                onPrecision = vm::setPrecision,
+                                onMtp = vm::setMtp,
+                                onLoop = vm::setLoop,
+                                onOpenWorkspace = { sheet = null; workspaceOpen = true },
+                            )
+                        }
+                        Sheet.Skills -> SkillsSheetContent(
+                            skills = skills,
+                            active = state.activeSkill,
+                            onPick = { sk -> vm.pickSkill(sk); sheet = null },
+                            onManage = { sheet = null; workspaceOpen = true },
+                        )
+                        null -> {}
+                    }
+                }
+            }
+
+            if (workspaceOpen) {
+                WorkspaceScreen(vm.workspace, vm.skillRegistry, onBack = { workspaceOpen = false; vm.refreshSkills() })
+            }
+            previewHtml?.let { (code, lang) -> HtmlPreviewDialog(code, lang) { previewHtml = null } }
         }
     }
 
@@ -306,11 +341,13 @@ private fun ChatBody(
     engine: EngineUi,
     listState: LazyListState,
     follow: androidx.compose.runtime.MutableState<Boolean>,
+    skills: List<Skill>,
+    onPickSkill: (Skill) -> Unit,
 ) {
     val live by vm.live.collectAsStateWithLifecycle()
     val showLive = live?.takeIf { l -> l.sessionId == state.sessionId && state.messages.none { it.id == l.id } }
     if (state.messages.isEmpty() && showLive == null) {
-        EmptyState(engine, onStart = vm::startModel)
+        EmptyState(engine, onStart = vm::startModel, skills = if (state.activeSkill == null) skills else emptyList(), onPickSkill = onPickSkill)
     } else {
         MessageList(
             listState = listState,
@@ -455,7 +492,12 @@ private fun JumpToLatest(listState: LazyListState, follow: androidx.compose.runt
 }
 
 @Composable
-internal fun EmptyState(engine: EngineUi, onStart: () -> Unit) {
+internal fun EmptyState(
+    engine: EngineUi,
+    onStart: () -> Unit,
+    skills: List<Skill> = emptyList(),
+    onPickSkill: (Skill) -> Unit = {},
+) {
     val c = Hexa.colors
     val (title, body) = when (engine.phase) {
         EnginePhase.Warm, EnginePhase.Generating -> "Ask anything" to "Qwen4 is loaded and answers on this phone."
@@ -478,8 +520,23 @@ internal fun EmptyState(engine: EngineUi, onStart: () -> Unit) {
             Spacer(Modifier.height(24.dp))
             PrimaryButton("Start model", onStart, icon = Icons.Outlined.PlayArrow)
         }
+        if (skills.isNotEmpty()) {
+            Spacer(Modifier.height(36.dp))
+            Text("Or start with a skill", style = HexaType.label, color = c.inkFaint)
+            Spacer(Modifier.height(12.dp))
+            SkillStarters(skills, onPickSkill, Modifier.fillMaxWidth())
+        }
         Spacer(Modifier.height(48.dp))
     }
+}
+
+private fun skillPlaceholder(s: Skill): String = when (s.id) {
+    "deep-research" -> "What should I research?"
+    "socratic-tutor" -> "What do you want to learn?"
+    "design" -> "Describe the screen, flow or copy"
+    "writing-editor" -> "Paste your draft"
+    "travel-kit" -> "Where are you going?"
+    else -> "Message, using ${s.title}"
 }
 
 @Composable

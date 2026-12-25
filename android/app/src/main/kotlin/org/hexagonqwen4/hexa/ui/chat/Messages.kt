@@ -90,6 +90,8 @@ import org.hexagonqwen4.hexa.ui.common.HexaIconButton
 import org.hexagonqwen4.hexa.ui.common.HexagonGlyph
 import org.hexagonqwen4.hexa.ui.common.PrimaryButton
 import org.hexagonqwen4.hexa.ui.markdown.MarkdownText
+import org.hexagonqwen4.hexa.ui.skills.PlanCard
+import org.hexagonqwen4.hexa.ui.skills.skillIcon
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaType
 import java.util.Locale
@@ -190,7 +192,8 @@ fun AssistantBlock(
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }
     Column(Modifier.fillMaxWidth()) {
-        if (msg.tools.isNotEmpty()) { ToolSteps(msg.tools); Spacer(Modifier.height(10.dp)) }
+        if (msg.plan.isNotEmpty()) { PlanCard(msg.plan, live = false); Spacer(Modifier.height(10.dp)) }
+        if (msg.tools.isNotEmpty()) { ToolSteps(msg.tools, live = false, skillId = msg.loadedSkill); Spacer(Modifier.height(10.dp)) }
         if (msg.think.isNotEmpty()) { ThinkCard(msg.think, live = false, seconds = msg.thinkMs / 1000.0, writing = true); Spacer(Modifier.height(12.dp)) }
         when {
             msg.text.isNotEmpty() -> SelectionContainer { MarkdownText(msg.text, streaming = false) }
@@ -269,7 +272,8 @@ private fun ErrorNote(message: String, onRetry: (() -> Unit)?) {
 fun LiveBlock(live: LiveTurn, onApprove: (Boolean) -> Unit) {
     val c = Hexa.colors
     Column(Modifier.fillMaxWidth()) {
-        if (live.tools.isNotEmpty()) { ToolSteps(live.tools); Spacer(Modifier.height(10.dp)) }
+        if (live.plan.isNotEmpty()) { PlanCard(live.plan, live = true); Spacer(Modifier.height(10.dp)) }
+        if (live.tools.isNotEmpty()) { ToolSteps(live.tools, live = true); Spacer(Modifier.height(10.dp)) }
         if (live.think.isNotEmpty()) {
             val writing = live.text.isNotEmpty() || live.thinkEndMs != 0L
             val secs = if (writing && live.thinkEndMs != 0L) (live.thinkEndMs - live.thinkStartMs) / 1000.0 else -1.0
@@ -398,11 +402,76 @@ private fun ThinkTail(text: String) {
 
 // ----------------------------------------------------------------------------------- tools
 
+/**
+ * Tool activity. Skill loads show as a one-line note. A finished reply folds more than three
+ * tool calls into one summary row; a live one shows the latest four.
+ */
 @Composable
-fun ToolSteps(steps: List<ToolStep>) {
+fun ToolSteps(steps: List<ToolStep>, live: Boolean, skillId: String? = null) {
+    val c = Hexa.colors
+    val skillSteps = steps.filter { it.kind.startsWith("skill") }
+    val other = steps.filter { !it.kind.startsWith("skill") }
+    var open by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        steps.forEachIndexed { i, s -> androidx.compose.runtime.key(i) { ToolRow(s) } }
+        skillSteps.forEach { st ->
+            val id = st.kind.removePrefix("skill").removePrefix(":").ifEmpty { skillId }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 2.dp)) {
+                Icon(skillIcon(id), null, tint = c.inkMuted, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(st.label.replace("Using skill: ", "Using ") + " skill", style = HexaType.caption, color = c.inkMuted)
+            }
+        }
+        when {
+            other.isEmpty() -> {}
+            live && other.size > 4 -> {
+                Text("${other.size - 4} earlier steps", style = HexaType.caption, color = c.inkFaint, modifier = Modifier.padding(start = 4.dp))
+                other.takeLast(4).forEachIndexed { i, s -> androidx.compose.runtime.key(other.size - 4 + i) { ToolRow(s) } }
+            }
+            !live && other.size > 3 -> {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.surface)
+                        .border(1.dp, c.line, RoundedCornerShape(12.dp))
+                        .clickable(onClickLabel = if (open) "Hide tool steps" else "Show tool steps") { open = !open }
+                        .padding(start = 12.dp, end = 8.dp)
+                        .heightIn(min = 44.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Outlined.Build, null, tint = c.inkMuted, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text(toolSummary(other), style = HexaType.small, color = c.ink, modifier = Modifier.weight(1f),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Outlined.ExpandMore, null, tint = c.inkMuted, modifier = Modifier.size(22.dp).rotate(if (open) 180f else 0f))
+                }
+                AnimatedVisibility(open, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        other.forEachIndexed { i, s -> androidx.compose.runtime.key(i) { ToolRow(s) } }
+                    }
+                }
+            }
+            else -> other.forEachIndexed { i, s -> androidx.compose.runtime.key(i) { ToolRow(s) } }
+        }
     }
+}
+
+private fun toolSummary(steps: List<ToolStep>): String {
+    fun n(k: Int, one: String, many: String) = if (k == 1) "1 $one" else "$k $many"
+    val parts = ArrayList<String>()
+    val search = steps.count { it.kind == "web_search" }
+    val fetch = steps.count { it.kind == "web_fetch" }
+    val files = steps.count { it.kind in setOf("list_dir", "read_file", "search_files") }
+    val writes = steps.count { it.kind == "write_file" }
+    val shell = steps.count { it.kind == "shell" }
+    if (search > 0) parts += n(search, "search", "searches")
+    if (fetch > 0) parts += n(fetch, "page read", "pages read")
+    if (files > 0) parts += n(files, "file lookup", "file lookups")
+    if (writes > 0) parts += n(writes, "file written", "files written")
+    if (shell > 0) parts += n(shell, "command", "commands")
+    val other = steps.size - search - fetch - files - writes - shell
+    if (other > 0) parts += n(other, "other step", "other steps")
+    return parts.joinToString(", ")
 }
 
 private fun iconFor(kind: String): ImageVector = when (kind) {

@@ -4,6 +4,11 @@ import kotlinx.coroutines.flow.Flow
 import org.hexagonqwen4.hexa.AgentTools
 import org.hexagonqwen4.hexa.data.ChatRequest
 import org.hexagonqwen4.hexa.data.StreamEvent
+import org.hexagonqwen4.hexa.skills.Harness
+import org.hexagonqwen4.hexa.skills.PlanParser
+import org.hexagonqwen4.hexa.skills.PlanStep
+import org.hexagonqwen4.hexa.skills.Skill
+import org.hexagonqwen4.hexa.skills.SkillLoad
 
 /** Outcome of one user turn (all engine rounds, including tool calls). */
 data class TurnResult(val message: ChatMessage, val reachedDone: Boolean, val error: String?)
@@ -18,7 +23,8 @@ class TurnRunner(
     private val executeTool: (AgentTools.ToolCall) -> String,
     private val now: () -> Long,
     private val publishMs: Long = 50L,
-    private val maxRounds: Int = 6,
+    private val maxRounds: Int = Skill.DEFAULT_ROUNDS,
+    private val loadSkill: (String) -> SkillLoad = { SkillLoad(null, it, "Error: skills are unavailable.", 0) },
 ) {
     suspend fun run(
         replyId: Long,
@@ -29,6 +35,7 @@ class TurnRunner(
         onLive: (LiveTurn) -> Unit,
         onStreamLoading: (Boolean) -> Unit = {},
         initialPhase: LivePhase = LivePhase.Connecting,
+        roundCap: Int = maxRounds,
     ): TurnResult {
         val acc = Accumulator(replyId, sessionId, now, publishMs, onLive)
         acc.phase = initialPhase
@@ -36,7 +43,8 @@ class TurnRunner(
         var reachedDone = false
         var req = first
         var round = 0
-        while (error == null && !isStopped() && round < maxRounds) {
+        var cap = roundCap
+        while (error == null && !isStopped() && round < cap) {
             round++
             acc.beginRound()
             val calls = ArrayList<String>()
@@ -77,7 +85,22 @@ class TurnRunner(
                 if (isStopped()) break
                 val call = AgentTools.parseCall(raw) ?: continue
                 val label = AgentTools.describeCall(call)
-                val result: String = if (AgentTools.needsApproval(call)) {
+                val result: String = if (call.name == Harness.UPDATE_PLAN) {
+                    // Harness tool: the plan is UI state, not a tool row.
+                    val steps = PlanParser.parse(call.param("steps"))
+                    if (steps.isNotEmpty()) acc.plan = steps
+                    acc.publish(true)
+                    PlanParser.ack(steps)
+                } else if (call.name == Harness.LOAD_SKILL) {
+                    val load = loadSkill(call.param("name").trim())
+                    if (load.id != null) {
+                        acc.tools += ToolStep("Using skill: ${load.title}", "skill:${load.id}", result = null)
+                        acc.loadedSkill = load.id
+                        cap = maxOf(cap, load.maxRounds)
+                        acc.publish(true)
+                    }
+                    load.text
+                } else if (AgentTools.needsApproval(call)) {
                     acc.approval = ApprovalRequest(AgentTools.approvalTitle(call), AgentTools.approvalDetail(call))
                     acc.phase = LivePhase.Approval
                     acc.publish(true)
@@ -122,6 +145,8 @@ class TurnRunner(
         var tokS = 0.0
         var tokens = 0
         var loopTAvg = 0.0
+        var plan: List<PlanStep> = emptyList()
+        var loadedSkill: String? = null
         private var lastPub = Long.MIN_VALUE / 2
         private var genEvents = 0
         private var genStart = 0L
@@ -196,6 +221,7 @@ class TurnRunner(
                     text = text.toString(), think = think.toString(),
                     thinkStartMs = thinkStart, thinkEndMs = thinkEnd,
                     tools = tools.toList(), phase = phase, approval = approval, liveTokS = liveRate(),
+                    plan = plan,
                 )
             )
         }
@@ -211,6 +237,8 @@ class TurnRunner(
                 tokS = tokS, prefillTokS = prefillTokS, tokens = tokens, loopTAvg = loopTAvg,
                 stopped = stopped && error == null,
                 error = error,
+                plan = plan,
+                loadedSkill = loadedSkill,
             )
         }
     }

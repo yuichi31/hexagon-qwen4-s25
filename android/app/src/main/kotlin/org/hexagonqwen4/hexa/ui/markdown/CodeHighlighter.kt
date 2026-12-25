@@ -31,6 +31,8 @@ object CodeHighlighter {
 
     private val hashComment = setOf("python", "py", "bash", "sh", "shell", "zsh", "yaml", "yml", "toml", "ruby", "rb", "r", "perl", "make", "makefile", "dockerfile", "conf", "ini", "powershell", "ps1")
     private val dashComment = setOf("sql", "lua", "haskell", "hs")
+    /** Markup and prose: no keyword colouring (words like "in" are content there), only strings and comments. */
+    private val markup = setOf("html", "htm", "xml", "svg", "markdown", "md", "text", "txt", "plain")
 
     fun highlight(code: String, lang: String, c: HexaColors): AnnotatedString {
         val l = lang.lowercase()
@@ -38,7 +40,8 @@ object CodeHighlighter {
         val str = SpanStyle(color = if (c.isDark) Color(0xFF9AD19A) else Color(0xFF2F7D32))
         val num = SpanStyle(color = if (c.isDark) Color(0xFFF0B878) else Color(0xFFA0560C))
         val com = SpanStyle(color = c.inkFaint, fontStyle = FontStyle.Italic)
-        val slashes = l !in hashComment && l !in dashComment
+        val isMarkup = l in markup
+        val slashes = l !in hashComment && l !in dashComment && !isMarkup
         val hash = l in hashComment || l.isEmpty()
         val dash = l in dashComment
         if (code.length > 60_000) return AnnotatedString(code)
@@ -57,6 +60,12 @@ object CodeHighlighter {
                     i = end
                     continue
                 }
+                if (isMarkup && code.startsWith("<!--", i)) {
+                    val end = code.indexOf("-->", i + 4).let { if (it < 0) n else it + 3 }
+                    withStyle(com) { append(code, i, end) }
+                    i = end
+                    continue
+                }
                 if (slashes && ch == '/' && i + 1 < n && code[i + 1] == '*') {
                     val end = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
                     withStyle(com) { append(code, i, end) }
@@ -64,7 +73,7 @@ object CodeHighlighter {
                     continue
                 }
                 // strings
-                if (ch == '"' || ch == '\'' || ch == '`') {
+                if (ch == '"' || (!isMarkup && (ch == '\'' || ch == '`'))) {
                     var j = i + 1
                     while (j < n && code[j] != ch && code[j] != '\n') { if (code[j] == '\\') j++; j++ }
                     val end = minOf(n, j + 1)
@@ -85,7 +94,7 @@ object CodeHighlighter {
                     var j = i
                     while (j < n && (code[j].isLetterOrDigit() || code[j] == '_')) j++
                     val w = code.substring(i, j)
-                    if (w in keywords) withStyle(kw) { append(w) } else append(w)
+                    if (!isMarkup && w in keywords) withStyle(kw) { append(w) } else append(w)
                     i = j
                     continue
                 }

@@ -43,6 +43,11 @@ import org.hexagonqwen4.hexa.ui.engine.EngineSheetContent
 import org.hexagonqwen4.hexa.ui.settings.SettingsSheetContent
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaTheme
+import org.hexagonqwen4.hexa.skills.PlanParser
+import org.hexagonqwen4.hexa.skills.Skill
+import org.hexagonqwen4.hexa.ui.markdown.LocalHtmlPreview
+import org.hexagonqwen4.hexa.ui.skills.SkillsSheetContent
+import androidx.compose.runtime.CompositionLocalProvider
 
 /**
  * Review renders of the main surfaces with realistic data (layoutlib, no device needed).
@@ -183,24 +188,112 @@ private const val H = 891
     ConversationDrawer(rows, "a", {}, {}, {}, { _, _ -> }, {}, {}, {})
 }
 
+private val researchReply = ChatMessage(
+    5, false,
+    """
+    **Answer:** Sodium-ion cells are cheaper per kWh at the pack level than LFP in some 2026 grid deployments, but not yet for cars [1][3].
+
+    ## Findings
+    | Chemistry | Pack cost | Energy density |
+    |:--|--:|--:|
+    | LFP | lower-mid | 160-200 Wh/kg |
+    | Sodium-ion | lowest | 120-160 Wh/kg |
+
+    ## Sources
+    1. Battery price survey - BNEF, Dec 2026 - https://example.org/survey
+    2. Sodium-ion outlook - IEA, Oct 2026 - https://example.org/iea
+    """.trimIndent(),
+    tools = listOf(
+        ToolStep("Using skill: Deep research", "skill:deep-research"),
+        ToolStep("Web search: sodium-ion pack cost 2026", "web_search", result = "…"),
+        ToolStep("Web search: LFP vs sodium-ion grid storage", "web_search", result = "…"),
+        ToolStep("Fetch page: example.org/survey", "web_fetch", result = "…"),
+        ToolStep("Fetch page: example.org/iea", "web_fetch", result = "…"),
+    ),
+    plan = PlanParser.parse("[x] Search recent cost data\n[x] Read the two best sources\n[x] Compare chemistries\n[x] Write the report"),
+    loadedSkill = "deep-research", tokS = 11.8, prefillTokS = 51.0,
+)
+
+@PreviewTest @Preview(name = "13_empty_skills", widthDp = W, heightDp = H)
+@Composable fun EmptySkills() = Shot { Screen(warm, emptyList(), null, false) }
+
+@PreviewTest @Preview(name = "14_research_live", widthDp = W, heightDp = H)
+@Composable fun ResearchLive() = Shot {
+    val live = LiveTurn(
+        id = 9, sessionId = "s",
+        tools = listOf(
+            ToolStep("Using skill: Deep research", "skill:deep-research"),
+            ToolStep("Web search: sodium-ion pack cost 2026", "web_search", result = "…"),
+            ToolStep("Fetch page: example.org/survey", "web_fetch", running = true),
+        ),
+        plan = PlanParser.parse("[x] Search recent cost data\n[>] Read the two best sources\n[ ] Compare chemistries\n[ ] Write the report"),
+        phase = LivePhase.Tool("Fetch page"),
+    )
+    Screen(warm.copy(phase = EnginePhase.Generating), listOf(ChatMessage(8, true, "Is sodium-ion cheaper than LFP yet?", skillId = "deep-research")), live, true,
+        activeSkill = demoSkills[0], placeholder = "What should I research?")
+}
+
+@PreviewTest @Preview(name = "15_research_done", widthDp = W, heightDp = H)
+@Composable fun ResearchDone() = Shot {
+    Screen(warm, listOf(ChatMessage(8, true, "Is sodium-ion cheaper than LFP yet?", skillId = "deep-research"), researchReply), null, false,
+        activeSkill = demoSkills[0], placeholder = "What should I research?")
+}
+
+@PreviewTest @Preview(name = "16_slash", widthDp = W, heightDp = H)
+@Composable fun Slash() = Shot { Screen(warm, emptyList(), null, false, typed = "/") }
+
+@PreviewTest @Preview(name = "17_skills_sheet", widthDp = W, heightDp = H)
+@Composable fun SkillsSheet() = Shot {
+    Column(Modifier.fillMaxSize().padding(top = 160.dp).clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Hexa.colors.surface).padding(top = 24.dp)) {
+        SkillsSheetContent(demoSkills, demoSkills[2], {}, {})
+    }
+}
+
+@PreviewTest @Preview(name = "18_design_mockup", widthDp = W, heightDp = H)
+@Composable fun DesignMockup() = Shot {
+    CompositionLocalProvider(LocalHtmlPreview provides { _, _ -> }) {
+        val reply = ChatMessage(11, false, "Here's a tighter sign-in screen. One field per step, and the primary action always says what happens next.\n\n```html\n<main style=\"max-width:420px;margin:auto;padding:24px\">\n  <h1>Sign in</h1>\n  <button>Continue</button>\n</main>\n```", loadedSkill = "design")
+        Screen(warm, listOf(ChatMessage(10, true, "Mock up a simpler sign-in screen", skillId = "design"), reply), null, false,
+            activeSkill = demoSkills[2], placeholder = "Describe the screen, flow or copy")
+    }
+}
+
+private val demoSkills = listOf(
+    Skill("deep-research", "Deep research", "Researches a question across several sources and writes a cited report.", "research", "x", maxRounds = 16, builtIn = true),
+    Skill("socratic-tutor", "Socratic tutor", "Teaches a topic to real mastery by asking you questions one at a time.", "tutor", "x", builtIn = true),
+    Skill("design", "Design", "Critiques or designs screens, flows and copy from the end user's point of view.", "design", "x", builtIn = true),
+    Skill("writing-editor", "Writing editor", "Tightens and polishes drafts, emails and cover letters.", "edit", "x", builtIn = true),
+    Skill("travel-kit", "Offline travel kit", "Itineraries, packing lists, phrasebooks and jet lag help, offline.", "travel", "x", builtIn = true),
+)
+
 @Composable
-private fun Screen(engine: EngineUi, msgs: List<ChatMessage>, live: LiveTurn?, generating: Boolean, attachment: Attachment? = null) {
+private fun Screen(
+    engine: EngineUi,
+    msgs: List<ChatMessage>,
+    live: LiveTurn?,
+    generating: Boolean,
+    attachment: Attachment? = null,
+    activeSkill: Skill? = null,
+    typed: String = "",
+    placeholder: String? = null,
+) {
     val list = rememberLazyListState()
     val follow = remember { mutableStateOf(false) }
-    val input = rememberTextFieldState()
+    val input = rememberTextFieldState(typed)
     Column(Modifier.fillMaxSize()) {
         TopBar(engine, {}, {}, {}, newChatEnabled = msgs.isNotEmpty())
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (msgs.isEmpty() && live == null) EmptyState(engine) {}
+            if (msgs.isEmpty() && live == null) EmptyState(engine, {}, if (activeSkill == null) demoSkills else emptyList(), {})
             else MessageList(list, follow, msgs, live, generating, {}, {}, {})
         }
         Composer(
             input = input, generating = generating, attachment = attachment, attachmentLoading = false,
             reasoning = if (generating) Reasoning.High else Reasoning.Off, onReasoning = {},
             laptopBusy = engine.phase == EnginePhase.Serving, laptopPolicy = LaptopPolicy.Queue, onLaptopPolicy = {},
-            placeholder = if (engine.phase == EnginePhase.Off) "Message, wakes the model" else "Message Qwen4",
+            placeholder = placeholder ?: "Message Qwen4",
             onAttach = {}, onClearAttachment = {}, onSend = {}, onStop = {},
             focusRequester = remember { FocusRequester() },
+            activeSkill = activeSkill, skills = demoSkills,
         )
     }
 }

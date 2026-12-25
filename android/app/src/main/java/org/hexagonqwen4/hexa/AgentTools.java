@@ -43,6 +43,15 @@ public final class AgentTools {
      * when at least one capability toggle is enabled.
      */
     public static String composeSystemPrompt(String baseSystem, boolean webOn, boolean filesOn, boolean shellOn) {
+        return composeSystemPrompt(baseSystem, webOn, filesOn, shellOn, null);
+    }
+
+    /**
+     * Same as above, plus extra function schemas (JSON objects in the same shape) that are always
+     * offered, e.g. the harness tools load_skill and update_plan.
+     */
+    public static String composeSystemPrompt(String baseSystem, boolean webOn, boolean filesOn, boolean shellOn,
+                                             List<String> extraSchemas) {
         StringBuilder sb = new StringBuilder();
         if (baseSystem != null && !baseSystem.trim().isEmpty()) {
             sb.append(baseSystem.trim());
@@ -62,6 +71,8 @@ public final class AgentTools {
         if (shellOn) {
             schemas.add("{\"type\":\"function\",\"function\":{\"name\":\"shell\",\"description\":\"Run an Android shell command via Shizuku (uid=2000) to inspect or change device settings, battery, packages, or system state. Write commands require user approval.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"Shell command to run (e.g. settings get system screen_off_timeout or dumpsys battery)\"}},\"required\":[\"command\"]}}}");
         }
+
+        if (extraSchemas != null) schemas.addAll(extraSchemas);
 
         if (schemas.isEmpty()) {
             return sb.toString();

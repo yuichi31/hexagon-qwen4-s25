@@ -71,6 +71,12 @@ import org.hexagonqwen4.hexa.chat.Attachment
 import org.hexagonqwen4.hexa.data.LaptopPolicy
 import org.hexagonqwen4.hexa.data.Reasoning
 import org.hexagonqwen4.hexa.ui.common.HexaIconButton
+import org.hexagonqwen4.hexa.skills.Skill
+import org.hexagonqwen4.hexa.ui.skills.SkillChip
+import org.hexagonqwen4.hexa.ui.skills.SlashSuggestions
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.clearText
 import org.hexagonqwen4.hexa.ui.common.Segmented
 import org.hexagonqwen4.hexa.ui.theme.Hexa
 import org.hexagonqwen4.hexa.ui.theme.HexaType
@@ -93,10 +99,21 @@ fun Composer(
     onStop: () -> Unit,
     focusRequester: FocusRequester,
     modifier: Modifier = Modifier,
+    activeSkill: Skill? = null,
+    skills: List<Skill> = emptyList(),
+    onPickSkill: (Skill?) -> Unit = {},
+    onOpenSkills: () -> Unit = {},
 ) {
     val c = Hexa.colors
     val hasText by remember(input) { derivedStateOf { input.text.isNotBlank() } }
     val canSend = !generating && (hasText || attachment != null) && !attachmentLoading
+    // "/" at the start, no space yet: offer matching skills.
+    val slashQuery by remember(input) {
+        derivedStateOf {
+            val t = input.text
+            if (t.length >= 1 && t[0] == '/' && t.none { it.isWhitespace() }) t.substring(1).toString().lowercase() else null
+        }
+    }
 
     Column(modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp, top = 4.dp)) {
         AnimatedVisibility(laptopBusy && !generating) {
@@ -115,6 +132,15 @@ fun Composer(
                     modifier = Modifier.width(184.dp),
                 )
             }
+        }
+        val q = slashQuery
+        if (q != null && skills.isNotEmpty()) {
+            val matches = skills.filter { it.command.startsWith(q) || it.id.startsWith(q) || it.title.lowercase().startsWith(q) }
+            SlashSuggestions(
+                matches,
+                onPick = { s -> onPickSkill(s); input.clearText() },
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
         }
         Column(
             Modifier
@@ -154,8 +180,18 @@ fun Composer(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 HexaIconButton(Icons.Outlined.Add, "Attach an image or document", onAttach, enabled = !generating, tint = c.ink)
-                ReasoningChip(reasoning, onReasoning)
-                Spacer(Modifier.weight(1f))
+                // Chips scroll sideways rather than squeezing the send button on narrow screens.
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (skills.isNotEmpty() || activeSkill != null) {
+                        SkillChip(activeSkill, onOpen = onOpenSkills, onClear = { onPickSkill(null) })
+                    }
+                    ReasoningChip(reasoning, onReasoning)
+                }
+                Spacer(Modifier.width(8.dp))
                 SendStopButton(generating = generating, canSend = canSend, onSend = onSend, onStop = onStop)
             }
         }
