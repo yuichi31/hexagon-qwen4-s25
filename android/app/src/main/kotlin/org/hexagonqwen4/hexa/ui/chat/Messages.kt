@@ -54,6 +54,9 @@ import androidx.compose.material.icons.outlined.StopCircle
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -267,23 +270,24 @@ fun AssistantBlock(
                         )
                     }
                 }
-                Spacer(Modifier.weight(1f))
                 val stats = statsLine(msg)
                 if (stats.isNotEmpty()) {
                     // Full figures when they fit, decode speed alone on narrow phones; tap for everything.
-                    var compact by remember(stats) { mutableStateOf(false) }
-                    Text(
-                        if (compact) shortStats(msg) else stats,
-                        style = HexaType.caption, color = c.inkFaint, maxLines = 1, softWrap = false,
-                        textAlign = TextAlign.End,
-                        onTextLayout = { if (it.hasVisualOverflow && !compact) compact = true },
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(onClickLabel = "Show reply details") { actions.onDetails(msg) }
-                            .padding(horizontal = 4.dp, vertical = 12.dp),
-                    )
-                }
+                    val measurer = rememberTextMeasurer()
+                    val density = LocalDensity.current
+                    BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                        val fullPx = remember(stats, density) { measurer.measure(stats, HexaType.caption).size.width }
+                        val fits = with(density) { fullPx + 8.dp.roundToPx() <= maxWidth.roundToPx() }
+                        Text(
+                            if (fits) stats else shortStats(msg),
+                            style = HexaType.caption, color = c.inkFaint, maxLines = 1, softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(onClickLabel = "Show reply details") { actions.onDetails(msg) }
+                                .padding(horizontal = 4.dp, vertical = 12.dp),
+                        )
+                    }
+                } else Spacer(Modifier.weight(1f))
             }
         }
     }

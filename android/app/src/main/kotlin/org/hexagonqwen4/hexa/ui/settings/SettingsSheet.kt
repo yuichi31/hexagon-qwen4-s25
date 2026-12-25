@@ -39,6 +39,7 @@ import org.hexagonqwen4.hexa.FileTools
 import org.hexagonqwen4.hexa.ShizukuBridge
 import org.hexagonqwen4.hexa.data.Sampling
 import org.hexagonqwen4.hexa.data.ThemeMode
+import org.hexagonqwen4.hexa.data.TextSize
 import org.hexagonqwen4.hexa.engine.EngineUi
 import org.hexagonqwen4.hexa.ui.common.Hairline
 import org.hexagonqwen4.hexa.ui.common.SectionLabel
@@ -63,6 +64,9 @@ fun SettingsSheetContent(
     onMtp: (Boolean) -> Unit,
     onLoop: (String) -> Unit,
     onOpenWorkspace: () -> Unit,
+    textSize: TextSize = TextSize.Default,
+    onTextSize: (TextSize) -> Unit = {},
+    onWhatsNew: () -> Unit = {},
 ) {
     val c = Hexa.colors
     val ctx = LocalContext.current
@@ -170,6 +174,22 @@ fun SettingsSheetContent(
         Spacer(Modifier.height(20.dp))
         SectionLabel("Appearance")
         Segmented(ThemeMode.entries.toList(), theme, { it.label }, onTheme)
+        Spacer(Modifier.height(16.dp))
+        Text("Chat text size", style = HexaType.small, color = c.inkMuted, modifier = Modifier.padding(bottom = 8.dp))
+        Segmented(TextSize.entries.toList(), textSize, { it.label }, onTextSize)
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onWhatsNew)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("What's new in this version", style = HexaType.body, color = c.ink, modifier = Modifier.weight(1f))
+            Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = c.inkMuted)
+        }
     }
 }
 

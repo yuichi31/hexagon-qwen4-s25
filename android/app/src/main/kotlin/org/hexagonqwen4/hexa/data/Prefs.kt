@@ -131,8 +131,6 @@ class Prefs(context: Context) {
     var seenWhatsNew: Int
         get() = sp.getInt("whats_new_seen", 0)
         set(v) { sp.edit().putInt("whats_new_seen", v).apply() }
-    /** True once any chat was ever sent, so a brand-new install skips the update notes. */
-    val hasHistory: Boolean get() = sp.contains("last_session")
 
     fun setReasoning(v: Reasoning) { _reasoning.value = v; sp.edit().putString("reasoning", v.key).putBoolean("think", v.think).apply() }
     fun setSampling(v: Sampling) { _sampling.value = v; sp.edit().putFloat("temp", v.temp).apply() }

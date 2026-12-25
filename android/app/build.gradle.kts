@@ -38,8 +38,8 @@ android {
         applicationId = "org.hexagonqwen4.hexa"
         minSdk = 31
         targetSdk = 36
-        versionCode = 6
-        versionName = "2.0-compose"
+        versionCode = 7
+        versionName = "2.1"
         ndk { abiFilters += "arm64-v8a" }
     }
 

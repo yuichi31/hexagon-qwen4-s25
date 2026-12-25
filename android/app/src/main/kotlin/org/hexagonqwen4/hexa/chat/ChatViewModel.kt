@@ -56,6 +56,8 @@ data class ChatState(
     val draftReload: Int = 0,
     /** Bumped when voice input should start by itself (the "Speak" launcher shortcut). */
     val voiceRequest: Int = 0,
+    /** Text to scroll to and highlight once this chat is open (from a search result). */
+    val focusQuery: String? = null,
 )
 
 sealed interface UiEvent {
@@ -217,12 +219,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun selectSession(id: String) {
-        if (id == _state.value.sessionId) return
+    fun selectSession(id: String, focus: String? = null) {
+        if (id == _state.value.sessionId) {
+            if (focus != null) _state.update { it.copy(focusQuery = focus) }
+            return
+        }
         if (store.findById(id) == null) return
         speaker.stop()
+        pendingFocus = focus
         openSession(id, preload = true)
     }
+
+    private var pendingFocus: String? = null
+    fun consumeFocus() = _state.update { it.copy(focusQuery = null) }
 
     private fun openSession(id: String, preload: Boolean) {
         val s = store.findById(id) ?: return openDraft()
@@ -237,7 +246,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyOpened(id: String, title: String, msgs: List<ChatMessage>, preload: Boolean) {
         _state.update {
             it.copy(sessionId = id, title = title, messages = msgs, attachment = null,
-                contextResetPending = id in freshContextFor,
+                contextResetPending = id in freshContextFor, focusQuery = pendingFocus.also { pendingFocus = null },
                 activeSkill = msgs.lastOrNull { m -> m.isUser }?.skillId?.let { sk -> skillRegistry.find(sk)?.takeIf { s -> s.enabled } })
         }
         // Warm engine: pull this chat's checkpoint into RAM now so the first reply starts instantly.

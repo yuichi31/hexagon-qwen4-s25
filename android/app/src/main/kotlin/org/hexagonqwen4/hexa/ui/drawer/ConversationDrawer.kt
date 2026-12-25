@@ -86,9 +86,11 @@ fun ConversationDrawer(
     onExport: (SessionRow) -> Unit = {},
     searchHits: List<ChatText.Hit> = emptyList(),
     onQuery: (String) -> Unit = {},
+    initialQuery: String = "",
+    onOpenHit: (ChatText.Hit, String) -> Unit = { h, _ -> onSelect(h.sessionId) },
 ) {
     val c = Hexa.colors
-    val query = rememberTextFieldState()
+    val query = rememberTextFieldState(initialQuery)
     var showArchived by remember { mutableStateOf(false) }
     val q = query.text.toString().trim().lowercase()
     LaunchedEffect(q) { onQuery(q) }
@@ -169,7 +171,7 @@ fun ConversationDrawer(
             }
             if (messageHits.isNotEmpty()) {
                 item(key = "h_messages") { GroupLabel("In messages") }
-                items(messageHits, key = { "m_" + it.sessionId }) { hit -> HitItem(hit, hit.sessionId == currentId, onSelect) }
+                items(messageHits, key = { "m_" + it.sessionId }) { hit -> HitItem(hit, hit.sessionId == currentId) { onOpenHit(hit, q) } }
             }
             if (archived.isNotEmpty()) {
                 item(key = "archived_header") {
@@ -234,7 +236,7 @@ private class RowMenu(
 )
 
 @Composable
-private fun HitItem(hit: ChatText.Hit, selected: Boolean, onSelect: (String) -> Unit) {
+private fun HitItem(hit: ChatText.Hit, selected: Boolean, onOpen: () -> Unit) {
     val c = Hexa.colors
     val snippet = remember(hit) {
         buildAnnotatedString {
@@ -251,7 +253,7 @@ private fun HitItem(hit: ChatText.Hit, selected: Boolean, onSelect: (String) -> 
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(if (selected) c.surface else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable { onSelect(hit.sessionId) }
+            .clickable(onClick = onOpen)
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(hit.title, style = HexaType.body, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)

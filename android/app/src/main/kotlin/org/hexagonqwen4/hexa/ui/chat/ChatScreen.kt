@@ -121,11 +121,16 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import java.io.File
 
-private enum class Sheet { Engine, Settings, Skills }
+private enum class Sheet { Engine, Settings, Skills, WhatsNew }
 
 @OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
@@ -255,11 +260,33 @@ fun ChatScreen(vm: ChatViewModel) {
     LaunchedEffect(drawer.targetValue) { if (drawer.targetValue == DrawerValue.Open) keyboard?.hide() }
     // Switching chats lands at the newest message.
     LaunchedEffect(state.sessionId) {
+        if (state.focusQuery != null) return@LaunchedEffect // a search result decides where to land
         follow.value = true
         if (state.messages.isNotEmpty()) listState.scrollToItem(state.messages.lastIndex)
     }
+    // Opened from a search result: land on the message that matched and flash it briefly.
+    var highlightId by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.focusQuery, state.messages) {
+        val q = state.focusQuery ?: return@LaunchedEffect
+        if (state.messages.isEmpty()) return@LaunchedEffect
+        val idx = state.messages.indexOfFirst { it.text.contains(q, ignoreCase = true) }
+        vm.consumeFocus()
+        if (idx < 0) { follow.value = true; listState.scrollToItem(state.messages.lastIndex); return@LaunchedEffect }
+        follow.value = false
+        listState.scrollToItem(idx)
+        highlightId = state.messages[idx].id
+        kotlinx.coroutines.delay(2200)
+        highlightId = null
+    }
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
     LifecycleResumeEffect(Unit) { vm.refreshSkills(); onPauseOrDispose { } }
+    // After an update, say once what changed. A brand-new install (no chats yet) skips it.
+    LaunchedEffect(Unit) {
+        if (vm.prefs.seenWhatsNew < WHATS_NEW_VERSION) {
+            if (sessions.isNotEmpty() && sheet == null) sheet = Sheet.WhatsNew
+            vm.prefs.seenWhatsNew = WHATS_NEW_VERSION
+        }
+    }
 
     // A soft tick when a reply finishes, and one heads-up if the phone starts throttling mid-reply.
     val view = LocalView.current
@@ -320,6 +347,7 @@ fun ChatScreen(vm: ChatViewModel) {
                             onExport = { row -> exportId = row.id; exporter.launch(fileNameFor(row.title)) },
                             searchHits = searchHits,
                             onQuery = vm::searchChats,
+                            onOpenHit = { hit, q -> vm.selectSession(hit.sessionId, q); scope.launch { drawer.close() } },
                             onOpenSettings = { scope.launch { drawer.close() }; sheet = Sheet.Settings },
                             onOpenWorkspace = { scope.launch { drawer.close() }; workspaceOpen = true },
                         )
@@ -335,7 +363,7 @@ fun ChatScreen(vm: ChatViewModel) {
                         newChatEnabled = state.messages.isNotEmpty(),
                     )
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        ChatBody(vm, state, engine, listState, follow, skills, actions, speaking) { sk ->
+                        ChatBody(vm, state, engine, listState, follow, skills, actions, speaking, highlightId) { sk ->
                             vm.pickSkill(sk)
                             runCatching { inputFocus.requestFocus() }
                             keyboard?.show()
@@ -360,6 +388,7 @@ fun ChatScreen(vm: ChatViewModel) {
                         laptopPolicy = laptopPolicy,
                         onLaptopPolicy = vm.prefs::setLaptopPolicy,
                         placeholder = when {
+                            voice.listening -> "Listening…"
                             state.contextResetPending -> "Message Qwen4 (fresh context)"
                             state.activeSkill != null -> skillPlaceholder(state.activeSkill!!)
                             else -> "Message Qwen4"
@@ -374,7 +403,13 @@ fun ChatScreen(vm: ChatViewModel) {
                         onSend = send,
                         onStop = vm::stop,
                         focusRequester = inputFocus,
-                        modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+                        busyElsewhere = state.generatingSessionId?.takeIf { state.generating && it != state.sessionId }
+                            ?.let { gid -> sessions.firstOrNull { it.id == gid }?.title ?: "another chat" },
+                        onOpenBusy = { state.generatingSessionId?.let { vm.selectSession(it) } },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .widthIn(max = 800.dp)
+                            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
                     )
                 }
             }
@@ -413,6 +448,7 @@ fun ChatScreen(vm: ChatViewModel) {
                             val shell by vm.prefs.shell.collectAsStateWithLifecycle()
                             val theme by vm.prefs.theme.collectAsStateWithLifecycle()
                             val loopPref by vm.prefs.loopMode.collectAsStateWithLifecycle()
+                            val textSize by vm.prefs.textSize.collectAsStateWithLifecycle()
                             val active = remember(sheet, skills) {
                             val custom = vm.workspace.isSystemEnabled() && vm.workspace.readSystemPrompt().isNotBlank()
                             (if (custom) 1 else 0) + skills.size
@@ -430,6 +466,8 @@ fun ChatScreen(vm: ChatViewModel) {
                                 onMtp = vm::setMtp,
                                 onLoop = vm::setLoop,
                                 onOpenWorkspace = { sheet = null; workspaceOpen = true },
+                                textSize = textSize, onTextSize = vm.prefs::setTextSize,
+                                onWhatsNew = { sheet = Sheet.WhatsNew },
                             )
                         }
                         Sheet.Skills -> SkillsSheetContent(
@@ -438,6 +476,7 @@ fun ChatScreen(vm: ChatViewModel) {
                             onPick = { sk -> vm.pickSkill(sk); sheet = null },
                             onManage = { sheet = null; workspaceOpen = true },
                         )
+                        Sheet.WhatsNew -> WhatsNewContent(onDone = { sheet = null })
                         null -> {}
                     }
                 }
@@ -477,6 +516,7 @@ private fun ChatBody(
     skills: List<Skill>,
     actions: MessageActions,
     speaking: Long?,
+    highlightId: Long?,
     onPickSkill: (Skill) -> Unit,
 ) {
     val live by vm.live.collectAsStateWithLifecycle()
@@ -484,6 +524,10 @@ private fun ChatBody(
     if (state.messages.isEmpty() && showLive == null) {
         EmptyState(engine, onStart = vm::startModel, skills = if (state.activeSkill == null) skills else emptyList(), onPickSkill = onPickSkill)
     } else {
+        // The chat text size setting scales message text only; the app's controls keep their size.
+        val textSize by vm.prefs.textSize.collectAsStateWithLifecycle()
+        val d = LocalDensity.current
+        CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale * textSize.scale)) {
         MessageList(
             listState = listState,
             follow = follow,
@@ -493,7 +537,9 @@ private fun ChatBody(
             onApprove = vm::answerApproval,
             actions = actions,
             speaking = speaking,
+            highlightId = highlightId,
         )
+        }
     }
 }
 
@@ -522,6 +568,7 @@ internal fun MessageList(
     onApprove: (Boolean) -> Unit,
     actions: MessageActions,
     speaking: Long?,
+    highlightId: Long? = null,
 ) {
     // Any drag or fling toward older messages releases the bottom lock immediately.
     val release = remember {
@@ -557,13 +604,21 @@ internal fun MessageList(
     }
 
     val lastUser = messages.indexOfLast { it.isUser }
+    // On wide screens (unfolded, tablet, landscape) keep lines a readable length, centred.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val side = maxOf(18.dp, (maxWidth - 760.dp) / 2)
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().nestedScroll(release),
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = side, end = side, top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         itemsIndexed(messages, key = { _, m -> m.id }, contentType = { _, m -> if (m.isUser) 0 else 1 }) { idx, m ->
+            val glow by animateColorAsState(
+                if (m.id == highlightId) Hexa.colors.raised else androidx.compose.ui.graphics.Color.Transparent,
+                tween(if (m.id == highlightId) 150 else 900), label = "searchGlow",
+            )
+            Box(Modifier.background(glow, RoundedCornerShape(16.dp))) {
             if (m.isUser) {
                 Column {
                     UserBubble(m, canEdit = !generating && idx == lastUser && m.imagePath == null, onEdit = actions.onEdit)
@@ -579,10 +634,12 @@ internal fun MessageList(
                     speaking = speaking == m.id,
                 )
             }
+            }
         }
         if (live != null) {
             item(key = live.id, contentType = 2) { LiveBlock(live, onApprove) }
         }
+    }
     }
 }
 

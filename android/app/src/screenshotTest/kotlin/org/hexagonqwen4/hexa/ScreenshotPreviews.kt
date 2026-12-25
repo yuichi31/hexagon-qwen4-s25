@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -37,6 +38,7 @@ import org.hexagonqwen4.hexa.engine.Links
 import org.hexagonqwen4.hexa.ui.chat.MessageActions
 import org.hexagonqwen4.hexa.ui.chat.AttachActions
 import org.hexagonqwen4.hexa.ui.chat.VoiceUi
+import org.hexagonqwen4.hexa.ui.chat.WhatsNewContent
 import org.hexagonqwen4.hexa.ui.chat.Composer
 import org.hexagonqwen4.hexa.ui.chat.EmptyState
 import org.hexagonqwen4.hexa.ui.chat.MessageList
@@ -262,6 +264,80 @@ private val researchReply = ChatMessage(
     }
 }
 
+@PreviewTest @Preview(name = "19_voice_listening", widthDp = W, heightDp = H)
+@Composable fun VoiceListening() = Shot {
+    Screen(warm, messages.take(2), null, false, typed = "What's the fastest way from Ljubljana to Bled", listening = true)
+}
+
+@PreviewTest @Preview(name = "20_whats_new", widthDp = W, heightDp = 1250)
+@Composable fun WhatsNewSheet() = Shot {
+    Column(Modifier.fillMaxSize().padding(top = 40.dp).clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Hexa.colors.surface).padding(top = 24.dp)) {
+        WhatsNewContent {}
+    }
+}
+
+private val mathReply = ChatMessage(
+    21, false,
+    """
+    Use the quadratic formula. For ${'$'}ax^2 + bx + c = 0${'$'} with ${'$'}a \ne 0${'$'}:
+
+    ${'$'}${'$'}x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}${'$'}${'$'}
+
+    Here ${'$'}a = 2${'$'}, ${'$'}b = -3${'$'} and ${'$'}c = 1${'$'}, so the discriminant is ${'$'}9 - 8 = 1${'$'} and the roots are ${'$'}x = 1${'$'} and ${'$'}x = \frac{1}{2}${'$'}. That costs nothing, unlike the ${'$'}5 calculator app.
+
+    For the area under ${'$'}f(x) = x^2${'$'} from 0 to 1:
+
+    \[
+    \int_0^1 x^2\,dx = \frac{1}{3}
+    \]
+
+    Next, the sum ${'$'}\sum_{i=1}^{n} i${'$'} works out to
+    """.trimIndent(),
+    stopped = true, tokS = 10.9, prefillTokS = 52.0, tokens = 212,
+)
+
+@PreviewTest @Preview(name = "21_math_continue", widthDp = W, heightDp = H)
+@Composable fun MathContinue() = Shot {
+    Screen(warm, listOf(ChatMessage(20, true, "Solve 2x² − 3x + 1 = 0 and show the formula"), mathReply), null, false)
+}
+
+@PreviewTest @Preview(name = "22_drawer_search", widthDp = W, heightDp = H)
+@Composable fun DrawerSearch() = Shot {
+    val now = 1_798_100_000_000L
+    val rows = listOf(
+        SessionRow("a", "Battery notes", now - 60_000, false, true),
+        SessionRow("b", "Packing list for Chengdu", now - 3_600_000, false, true),
+        SessionRow("c", "Weather trading notes", now - 86_400_000 - 1000, false, false),
+    )
+    val hits = listOf(
+        org.hexagonqwen4.hexa.chat.ChatText.findIn("b", "Packing list for Chengdu", listOf("Bring a power bank and a universal battery adapter for the hotel."), "battery")!!,
+        org.hexagonqwen4.hexa.chat.ChatText.findIn("c", "Weather trading notes", listOf("Cold snaps raise demand, so battery storage arbitrage widens in the evening peak."), "battery")!!,
+    )
+    ConversationDrawer(rows, "a", {}, {}, {}, { _, _ -> }, {}, {}, {}, searchHits = hits, initialQuery = "battery")
+}
+
+@PreviewTest @Preview(name = "23_text_larger", widthDp = W, heightDp = H)
+@Composable fun TextLarger() = Shot {
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * 1.25f)) {
+        Screen(warm, messages, null, false)
+    }
+}
+
+@PreviewTest @Preview(name = "26_busy_elsewhere", widthDp = W, heightDp = H)
+@Composable fun BusyElsewhere() = Shot {
+    Screen(warm.copy(phase = EnginePhase.Generating, liveTokS = 10.8), emptyList(), null, true, busyElsewhere = "Weather trading notes")
+}
+
+@PreviewTest @Preview(name = "24_wide", widthDp = 1000, heightDp = 760)
+@Composable fun Wide() = Shot { Screen(warm, messages, null, false) }
+
+@PreviewTest @Preview(name = "25_light_research", widthDp = W, heightDp = H)
+@Composable fun LightResearch() = Shot(dark = false) {
+    Screen(warm, listOf(ChatMessage(8, true, "Is sodium-ion cheaper than LFP yet?", skillId = "deep-research"), researchReply), null, false,
+        activeSkill = demoSkills[0], placeholder = "What should I research?")
+}
+
 private val demoSkills = listOf(
     Skill("deep-research", "Deep research", "Researches a question across several sources and writes a cited report.", "research", "x", maxRounds = 16, builtIn = true),
     Skill("socratic-tutor", "Socratic tutor", "Teaches a topic to real mastery by asking you questions one at a time.", "tutor", "x", builtIn = true),
@@ -282,6 +358,7 @@ private fun Screen(
     placeholder: String? = null,
     voice: Boolean = true,
     listening: Boolean = false,
+    busyElsewhere: String? = null,
 ) {
     val list = rememberLazyListState()
     val follow = remember { mutableStateOf(false) }
@@ -301,6 +378,8 @@ private fun Screen(
             focusRequester = remember { FocusRequester() },
             activeSkill = activeSkill, skills = demoSkills,
             voice = VoiceUi(available = voice, listening = listening, level = 0.6f),
+            busyElsewhere = busyElsewhere,
+            modifier = Modifier.align(androidx.compose.ui.Alignment.CenterHorizontally).widthIn(max = 800.dp),
         )
     }
 }

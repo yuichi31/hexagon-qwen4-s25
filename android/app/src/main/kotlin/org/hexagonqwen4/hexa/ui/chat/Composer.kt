@@ -112,6 +112,8 @@ fun Composer(
     onPickSkill: (Skill?) -> Unit = {},
     onOpenSkills: () -> Unit = {},
     voice: VoiceUi = VoiceUi(),
+    busyElsewhere: String? = null,
+    onOpenBusy: () -> Unit = {},
 ) {
     val c = Hexa.colors
     val hasText by remember(input) { derivedStateOf { input.text.isNotBlank() } }
@@ -139,6 +141,25 @@ fun Composer(
                     label = { it.label },
                     onSelect = onLaptopPolicy,
                     modifier = Modifier.width(184.dp),
+                )
+            }
+        }
+        // The model is busy with another chat's reply: say so, so Stop isn't a mystery here.
+        AnimatedVisibility(busyElsewhere != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 6.dp, end = 2.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(c.stateWarm))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "Replying in “${busyElsewhere ?: ""}”", style = HexaType.caption, color = c.inkMuted,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "Open", style = HexaType.label, color = c.ink,
+                    modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onOpenBusy)
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
                 )
             }
         }
