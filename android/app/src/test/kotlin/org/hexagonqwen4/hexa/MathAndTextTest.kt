@@ -151,3 +151,18 @@ class ChatTextTest {
         assertTrue(md.contains("_(stopped before replying)_"))
     }
 }
+
+class CodeFilesTest {
+    @Test fun usesNameFromFirstLineComment() {
+        assertEquals("app.py", org.hexagonqwen4.hexa.ui.markdown.CodeFiles.suggestName("python", "# app.py\nprint(1)"))
+        assertEquals("Main.kt", org.hexagonqwen4.hexa.ui.markdown.CodeFiles.suggestName("kotlin", "// src/Main.kt\nfun main() {}"))
+        assertEquals("index.html", org.hexagonqwen4.hexa.ui.markdown.CodeFiles.suggestName("html", "<!-- index.html -->\n<p>"))
+    }
+
+    @Test fun fallsBackToSnippetWithExtension() {
+        assertEquals("snippet.rs", org.hexagonqwen4.hexa.ui.markdown.CodeFiles.suggestName("rust", "fn main() {}"))
+        assertEquals("snippet.txt", org.hexagonqwen4.hexa.ui.markdown.CodeFiles.suggestName("", "hello"))
+        assertEquals("snippet.py", org.hexagonqwen4.hexa.ui.markdown.CodeFiles.suggestName("py", "# compute the answer\nx = 1"))
+        assertEquals("Dockerfile", org.hexagonqwen4.hexa.ui.markdown.CodeFiles.suggestName("dockerfile", "FROM alpine"))
+    }
+}

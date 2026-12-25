@@ -170,12 +170,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun exportChat(id: String, uri: Uri) {
         viewModelScope.launch {
             val md = chatMarkdown(id) ?: return@launch
+            saveText(uri, md, "Chat exported.")
+        }
+    }
+
+    /** Writes [text] to a file the user picked in the system file dialog. */
+    fun saveText(uri: Uri, text: String, done: String) {
+        viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(md.toByteArray()) }
+                    getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }
                 }.isSuccess
             }
-            toast(if (ok) "Chat exported." else "Couldn't write the file.")
+            toast(if (ok) done else "Couldn't write the file.")
         }
     }
 

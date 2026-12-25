@@ -124,6 +124,7 @@ import android.net.Uri
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import org.hexagonqwen4.hexa.ui.markdown.LocalCodeSaver
 import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.animateColorAsState
@@ -189,6 +190,15 @@ fun ChatScreen(vm: ChatViewModel) {
             cameraAvailable = ctx.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY),
         )
     }
+
+    // Save a code block from a reply as a file.
+    var pendingCode by remember { mutableStateOf<String?>(null) }
+    val codeSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val code = pendingCode
+        if (uri != null && code != null) vm.saveText(uri, code, "File saved.")
+        pendingCode = null
+    }
+    val saveCode: (String, String) -> Unit = remember { { name, code -> pendingCode = code; codeSaver.launch(name) } }
 
     // Export a chat as a Markdown file.
     var exportId by remember { mutableStateOf<String?>(null) }
@@ -351,7 +361,10 @@ fun ChatScreen(vm: ChatViewModel) {
         }
     }
 
-    CompositionLocalProvider(LocalHtmlPreview provides { code, lang -> previewHtml = code to lang }) {
+    CompositionLocalProvider(
+        LocalHtmlPreview provides { code, lang -> previewHtml = code to lang },
+        LocalCodeSaver provides saveCode,
+    ) {
         Box(Modifier.fillMaxSize()) {
             ModalNavigationDrawer(
                 drawerState = drawer,

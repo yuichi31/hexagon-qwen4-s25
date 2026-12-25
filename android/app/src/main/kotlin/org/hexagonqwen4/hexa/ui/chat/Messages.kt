@@ -47,6 +47,13 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -116,6 +123,7 @@ fun UserBubble(msg: ChatMessage, canEdit: Boolean, onEdit: () -> Unit) {
     val c = Hexa.colors
     val clipboard = LocalClipboardManager.current
     val haptics = LocalHapticFeedback.current
+    var viewing by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalArrangement = Arrangement.End) {
         Box {
@@ -132,7 +140,8 @@ fun UserBubble(msg: ChatMessage, canEdit: Boolean, onEdit: () -> Unit) {
                 horizontalAlignment = Alignment.End,
             ) {
                 msg.imagePath?.let { path ->
-                    Thumbnail(path)
+                    Thumbnail(path, onOpen = { viewing = true })
+                    if (viewing) ImageViewer(path) { viewing = false }
                     if (msg.text.isNotEmpty()) Spacer(Modifier.height(8.dp))
                 }
                 msg.docName?.let { name ->
@@ -158,7 +167,7 @@ fun UserBubble(msg: ChatMessage, canEdit: Boolean, onEdit: () -> Unit) {
 }
 
 @Composable
-private fun Thumbnail(path: String) {
+private fun Thumbnail(path: String, onOpen: () -> Unit = {}) {
     val bmp by produceState<android.graphics.Bitmap?>(null, path) {
         value = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
     }
@@ -170,7 +179,8 @@ private fun Thumbnail(path: String) {
             modifier = Modifier
                 .widthIn(max = 240.dp)
                 .heightIn(max = 240.dp)
-                .clip(RoundedCornerShape(14.dp)),
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(onClickLabel = "View full screen", onClick = onOpen),
         )
     } else {
         Box(Modifier.size(120.dp).clip(RoundedCornerShape(14.dp)).background(Hexa.colors.raised))
@@ -702,6 +712,49 @@ private fun ApprovalCard(req: ApprovalRequest, onAnswer: (Boolean) -> Unit) {
                 contentAlignment = Alignment.Center,
             ) { Text("Deny", style = HexaType.label.copy(fontWeight = FontWeight.SemiBold, fontSize = 15.sp), color = c.ink) }
             PrimaryButton("Allow", onClick = { onAnswer(true) }, modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+/** Full-screen photo: pinch to zoom, drag to pan, double-tap to reset, back or ✕ to close. */
+@Composable
+private fun ImageViewer(path: String, onDismiss: () -> Unit) {
+    val bmp by produceState<android.graphics.Bitmap?>(null, path) {
+        value = withContext(Dispatchers.IO) { runCatching { BitmapFactory.decodeFile(path) }.getOrNull() }
+    }
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Color.Black)
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 6f)
+                        offset = if (scale == 1f) androidx.compose.ui.geometry.Offset.Zero else offset + pan
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(onDoubleTap = { scale = 1f; offset = androidx.compose.ui.geometry.Offset.Zero })
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            bmp?.let { b ->
+                Image(
+                    b.asImageBitmap(), contentDescription = "Attached image",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = scale; scaleY = scale; translationX = offset.x; translationY = offset.y
+                    },
+                )
+            }
+            Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)) {
+                HexaIconButton(Icons.Outlined.Close, "Close", onDismiss, tint = androidx.compose.ui.graphics.Color.White)
+            }
         }
     }
 }

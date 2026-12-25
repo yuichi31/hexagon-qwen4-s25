@@ -40,6 +40,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -197,6 +198,15 @@ private fun CodeBlock(block: MdBlock.Code) {
                         Spacer(Modifier.width(6.dp))
                         Text("Preview", style = HexaType.caption, color = c.ink)
                     }
+                }
+            }
+            val saver = LocalCodeSaver.current
+            if (saver != null && block.closed) {
+                TapTarget(
+                    onClick = { saver(CodeFiles.suggestName(block.lang, block.code), block.code) },
+                    contentDescription = "Save as a file",
+                ) {
+                    Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = c.inkMuted, modifier = Modifier.padding(horizontal = 12.dp).size(18.dp))
                 }
             }
             TapTarget(
