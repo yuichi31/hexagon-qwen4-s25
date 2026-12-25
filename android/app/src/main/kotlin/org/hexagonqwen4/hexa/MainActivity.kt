@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.hexagonqwen4.hexa.chat.ChatViewModel
 import org.hexagonqwen4.hexa.data.ThemeMode
+import org.hexagonqwen4.hexa.engine.ReplyNotifications
 import org.hexagonqwen4.hexa.ui.chat.ChatScreen
 import org.hexagonqwen4.hexa.ui.theme.HexaTheme
 
@@ -57,9 +58,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        if (intent?.getBooleanExtra(EXTRA_START_MODEL, false) == true) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_START_MODEL, false)) {
             intent.removeExtra(EXTRA_START_MODEL)
             vm.startModel()
+        }
+        intent.getStringExtra(EXTRA_SESSION)?.let { sid ->
+            intent.removeExtra(EXTRA_SESSION)
+            vm.selectSession(sid)
+            ReplyNotifications.clear(this, sid)
         }
     }
 
@@ -76,5 +83,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_START_MODEL = "start_model"
+        const val EXTRA_SESSION = "session_id"
     }
 }

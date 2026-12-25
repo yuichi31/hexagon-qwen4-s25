@@ -80,12 +80,16 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import android.view.HapticFeedbackConstants
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.FlowPreview
 import org.hexagonqwen4.hexa.chat.ChatMessage
 import org.hexagonqwen4.hexa.chat.ChatViewModel
 import org.hexagonqwen4.hexa.chat.LiveTurn
@@ -113,7 +117,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 
 private enum class Sheet { Engine, Settings, Skills }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun ChatScreen(vm: ChatViewModel) {
     val c = Hexa.colors
@@ -164,8 +168,34 @@ fun ChatScreen(vm: ChatViewModel) {
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
     LifecycleResumeEffect(Unit) { vm.refreshSkills(); onPauseOrDispose { } }
 
+    // A soft tick when a reply finishes, and one heads-up if the phone starts throttling mid-reply.
+    val view = LocalView.current
+    var wasGenerating by remember { mutableStateOf(false) }
+    LaunchedEffect(state.generating) {
+        if (wasGenerating && !state.generating) view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        wasGenerating = state.generating
+    }
+    val hotNow = engine.device.hot && state.generating
+    LaunchedEffect(hotNow) {
+        if (hotNow) snackbar.showSnackbar("The phone is hot, so replies are slowing down.")
+    }
+
+    // Per-chat drafts: park the composer text when you leave a chat, bring it back when you return.
+    var draftSid by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.sessionId) {
+        val prev = draftSid
+        if (state.sessionId.isEmpty() || prev == state.sessionId) return@LaunchedEffect
+        if (prev != null) vm.saveDraft(prev, input.text.toString())
+        input.setTextAndPlaceCursorAtEnd(vm.draftFor(state.sessionId))
+        draftSid = state.sessionId
+    }
+    LaunchedEffect(Unit) {
+        snapshotFlow { input.text.toString() }.debounce(400).collect { t -> draftSid?.let { vm.saveDraft(it, t) } }
+    }
+
     val send: () -> Unit = {
         if (vm.send(input.text.toString())) {
+            view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             input.clearText()
             follow.value = true
         }
@@ -185,7 +215,7 @@ fun ChatScreen(vm: ChatViewModel) {
                             sessions = sessions,
                             currentId = state.sessionId,
                             onSelect = { id -> vm.selectSession(id); scope.launch { drawer.close() } },
-                            onNewChat = { vm.newChat(); input.clearText(); scope.launch { drawer.close() } },
+                            onNewChat = { vm.newChat(); scope.launch { drawer.close() } },
                             onRename = { renameTarget = it },
                             onArchive = { row, a -> vm.setArchived(row.id, a) },
                             onDelete = { deleteTarget = it },
@@ -200,7 +230,7 @@ fun ChatScreen(vm: ChatViewModel) {
                         engine = engine,
                         onMenu = { scope.launch { drawer.open() } },
                         onPill = { keyboard?.hide(); sheet = Sheet.Engine },
-                        onNewChat = { vm.newChat(); input.clearText() },
+                        onNewChat = { vm.newChat() },
                         newChatEnabled = state.messages.isNotEmpty(),
                     )
                     Box(Modifier.weight(1f).fillMaxWidth()) {

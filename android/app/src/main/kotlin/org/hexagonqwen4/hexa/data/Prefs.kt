@@ -98,6 +98,14 @@ class Prefs(context: Context) {
         get() = sp.getString("last_session", "") ?: ""
         set(v) { sp.edit().putString("last_session", v).apply() }
 
+    private val drafts = context.getSharedPreferences("hexa_drafts", Context.MODE_PRIVATE)
+    fun draft(sid: String): String = drafts.getString(sid, "") ?: ""
+    fun setDraft(sid: String, text: String) {
+        val e = drafts.edit()
+        if (text.isBlank()) e.remove(sid) else e.putString(sid, text.take(20_000))
+        e.apply()
+    }
+
     fun setReasoning(v: Reasoning) { _reasoning.value = v; sp.edit().putString("reasoning", v.key).putBoolean("think", v.think).apply() }
     fun setSampling(v: Sampling) { _sampling.value = v; sp.edit().putFloat("temp", v.temp).apply() }
     fun setWeb(v: Boolean) { _web.value = v; sp.edit().putBoolean("tool_web", v).apply() }

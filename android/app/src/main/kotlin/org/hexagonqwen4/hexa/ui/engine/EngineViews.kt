@@ -143,6 +143,8 @@ fun EngineSheetContent(
             }
         }
 
+        DeviceRow(ui.device, ui.phase)
+
         Spacer(Modifier.height(24.dp))
         SectionLabel("Kill automatically when idle")
         Segmented(IdleKill.entries.toList(), idleKill, { it.label }, onIdleKill)
@@ -209,6 +211,35 @@ fun EngineSheetContent(
                 Text("Model and chat settings", style = HexaType.body, color = c.ink)
                 Text("Precision, sampling, tools, instructions", style = HexaType.caption, color = c.inkMuted)
             }
+        }
+    }
+}
+
+/** Heat and battery, with advice only when it matters. */
+@Composable
+private fun DeviceRow(d: org.hexagonqwen4.hexa.engine.DeviceHealth, phase: EnginePhase) {
+    val c = Hexa.colors
+    if (d.batteryPct < 0 && d.thermal == 0) return
+    val loaded = phase == EnginePhase.Warm || phase == EnginePhase.Generating || phase == EnginePhase.Serving
+    val advice = when {
+        d.hot -> "The phone is throttling. Replies will be slower until it cools; taking off a case or pausing helps."
+        d.batteryPct in 0..15 && !d.charging && loaded -> "Battery is low. Kill the model when you're done to save power."
+        else -> null
+    }
+    Spacer(Modifier.height(16.dp))
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .background(if (advice != null) c.stateWaking.copy(alpha = 0.10f) else c.raised)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            val parts = buildList {
+                if (d.batteryPct >= 0) add("Battery ${d.batteryPct}%" + if (d.charging) ", charging" else "")
+                add(d.label)
+            }
+            Text(parts.joinToString(" · "), style = HexaType.small, color = c.ink)
+            if (advice != null) Text(advice, style = HexaType.caption, color = c.inkMuted, modifier = Modifier.padding(top = 2.dp))
         }
     }
 }

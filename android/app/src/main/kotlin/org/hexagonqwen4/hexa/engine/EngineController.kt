@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.PowerManager
 import android.os.SystemClock
 import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
@@ -82,7 +84,27 @@ data class EngineUi(
     val links: Links = Links(),
     /** Why the in-app engine couldn't start, when it couldn't. */
     val error: String? = null,
+    val device: DeviceHealth = DeviceHealth(),
 )
+
+/** Phone heat and battery: long local inference heats the SoC and drains the battery. */
+@Immutable
+data class DeviceHealth(
+    /** PowerManager.THERMAL_STATUS_* (0 none … 6 shutdown). */
+    val thermal: Int = 0,
+    val batteryPct: Int = -1,
+    val charging: Boolean = false,
+) {
+    val hot: Boolean get() = thermal >= 3 // SEVERE: the system is throttling hard
+    val warm: Boolean get() = thermal == 2 // MODERATE
+    val label: String
+        get() = when (thermal) {
+            0, 1 -> "Cool"
+            2 -> "Warm"
+            3 -> "Hot, slowing down"
+            else -> "Very hot, throttled"
+        }
+}
 
 class EngineController(
     private val app: Context,
@@ -106,6 +128,7 @@ class EngineController(
     @Volatile private var lastActivityMs = SystemClock.elapsedRealtime()
     @Volatile private var liveTokS = 0.0
     @Volatile private var links = Links()
+    @Volatile private var health = DeviceHealth()
     @Volatile private var lastNotif = ""
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
@@ -245,6 +268,7 @@ class EngineController(
             // While a load is in flight the engine holds its state lock; status calls would just queue up.
             if (!warming.get() && !streamLoading.get()) lastStatus = http.status()
             if (uiVisible) links = readLinks()
+            if (uiVisible || localGen.get()) health = readHealth()
             publish()
             checkIdle()
             val interval = when {
@@ -285,6 +309,7 @@ class EngineController(
             idleSinceMs = lastActivityMs,
             links = links,
             error = if (phase == EnginePhase.Stopped) EngineService.getLastError() else null,
+            device = health,
         )
         if (next != _ui.value) _ui.value = next
         updateNotification(next)
@@ -321,6 +346,19 @@ class EngineController(
                 ?.filter { it.isDigit() }?.toLongOrNull()?.div(1024) ?: 0L
         }
     } catch (_: Exception) { 0L }
+
+    private fun readHealth(): DeviceHealth = try {
+        val pm = app.getSystemService(PowerManager::class.java)
+        val bat: Intent? = ContextCompat.registerReceiver(app, null, IntentFilter(Intent.ACTION_BATTERY_CHANGED), ContextCompat.RECEIVER_EXPORTED)
+        val level = bat?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = bat?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val plugged = (bat?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        DeviceHealth(
+            thermal = pm?.currentThermalStatus ?: 0,
+            batteryPct = if (level >= 0 && scale > 0) level * 100 / scale else -1,
+            charging = plugged,
+        )
+    } catch (_: Exception) { health }
 
     private fun readLinks(): Links {
         var usb = false

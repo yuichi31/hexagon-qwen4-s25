@@ -32,6 +32,7 @@ import org.hexagonqwen4.hexa.ShizukuBridge
 import org.hexagonqwen4.hexa.data.ChatRequest
 import org.hexagonqwen4.hexa.data.LaptopPolicy
 import org.hexagonqwen4.hexa.engine.EnginePhase
+import org.hexagonqwen4.hexa.engine.ReplyNotifications
 import org.hexagonqwen4.hexa.skills.Harness
 import org.hexagonqwen4.hexa.skills.Skill
 import org.hexagonqwen4.hexa.skills.SkillLoad
@@ -130,6 +131,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectSession(id: String) {
         if (id == _state.value.sessionId) return
+        if (store.findById(id) == null) return
         openSession(id, preload = true)
     }
 
@@ -258,6 +260,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(activeSkill = skill) }
         skill?.think?.let { prefs.setReasoning(it) }
     }
+
+    /** Unsent text per chat, so switching chats or closing the app never loses a half-written message. */
+    fun draftFor(sid: String): String = prefs.draft(sid)
+    fun saveDraft(sid: String, text: String) { if (sid.isNotEmpty()) prefs.setDraft(sid, text) }
 
     fun refreshSkills() {
         viewModelScope.launch(Dispatchers.IO) { skillRegistry.refresh() }
@@ -476,9 +482,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     result = runner.run(
                         replyId = replyId, sessionId = sid, first = req,
                         isStopped = { stopRequested },
-                        askApproval = { _ ->
+                        askApproval = { req ->
                             val d = CompletableDeferred<Boolean>()
                             approval = d
+                            if (!engine.uiVisible) ReplyNotifications.needsApproval(ctx, sid, store.findById(sid)?.title ?: "Hexa", req.title)
                             try { d.await() } finally { approval = null }
                         },
                         onLive = { turn -> _live.value = turn; engine.setLiveTokS(turn.liveTokS) },
@@ -509,6 +516,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             _state.update { it.copy(generating = false, generatingSessionId = null) }
             _live.value = null
             refreshSessions()
+            // Long replies often finish with the phone in a pocket: say so, and open the chat on tap.
+            if (!engine.uiVisible && !stopRequested) {
+                val title = store.findById(sid)?.title ?: "Hexa"
+                ReplyNotifications.replyReady(ctx, sid, title, final.text.ifEmpty { final.error ?: "" })
+            }
 
             if (titleSeed != null && final.text.isNotEmpty() && !stopRequested && final.error == null) {
                 titleJob = launch { generateTitle(sid, titleSeed, final.text) }
