@@ -275,14 +275,20 @@ fun ChatScreen(vm: ChatViewModel) {
     LaunchedEffect(state.focusQuery, state.messages) {
         val q = state.focusQuery ?: return@LaunchedEffect
         if (state.messages.isEmpty()) return@LaunchedEffect
-        val idx = state.messages.indexOfFirst { it.text.contains(q, ignoreCase = true) }
-        vm.consumeFocus()
-        if (idx < 0) { follow.value = true; listState.scrollToItem(state.messages.lastIndex); return@LaunchedEffect }
-        follow.value = false
-        listState.scrollToItem(idx)
-        highlightId = state.messages[idx].id
-        kotlinx.coroutines.delay(2200)
-        highlightId = null
+        val msgs = state.messages
+        val idx = msgs.indexOfFirst { it.text.contains(q, ignoreCase = true) }
+        if (idx < 0) {
+            follow.value = true
+            listState.scrollToItem(msgs.lastIndex)
+        } else {
+            follow.value = false
+            listState.scrollToItem(idx)
+            highlightId = msgs[idx].id
+        }
+        vm.consumeFocus() // last: clearing the query restarts this effect
+    }
+    LaunchedEffect(highlightId) {
+        if (highlightId != null) { kotlinx.coroutines.delay(2200); highlightId = null }
     }
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
     LifecycleResumeEffect(Unit) { vm.refreshSkills(); onPauseOrDispose { } }
