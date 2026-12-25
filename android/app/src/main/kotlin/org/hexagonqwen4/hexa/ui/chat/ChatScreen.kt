@@ -481,6 +481,8 @@ fun ChatScreen(vm: ChatViewModel) {
                                 onKill = vm::killModel,
                                 onResetContext = vm::resetContext,
                                 onOpenSettings = { sheet = Sheet.Settings },
+                                chatSpeeds = state.messages.filter { !it.isUser && it.tokS > 0.05 && !it.stopped }
+                                    .takeLast(12).map { it.tokS to it.prefillTokS },
                             )
                         }
                         Sheet.Settings -> {

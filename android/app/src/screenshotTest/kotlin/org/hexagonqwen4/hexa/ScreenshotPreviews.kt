@@ -159,10 +159,11 @@ private const val H = 891
     Screen(warm.copy(phase = EnginePhase.Serving), messages, null, false, attachment = Attachment.Doc("notes.md", "x", 18_000))
 }
 
-@PreviewTest @Preview(name = "09_engine_sheet", widthDp = W, heightDp = 1100)
+@PreviewTest @Preview(name = "09_engine_sheet", widthDp = W, heightDp = 1350)
 @Composable fun EngineSheet() = Shot {
     Column(Modifier.fillMaxSize().padding(top = 40.dp).clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)).background(Hexa.colors.surface).padding(top = 24.dp)) {
-        EngineSheetContent(warm, IdleKill.FiveMin, {}, LaptopPolicy.Queue, {}, true, {}, {}, {}, {})
+        EngineSheetContent(warm, IdleKill.FiveMin, {}, LaptopPolicy.Queue, {}, true, {}, {}, {}, {},
+            chatSpeeds = listOf(10.2, 10.6, 9.8, 10.9, 11.2, 10.4, 10.7, 10.1, 10.8, 10.6).map { it to 53.0 + it })
     }
 }
 

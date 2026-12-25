@@ -1,5 +1,15 @@
 package org.hexagonqwen4.hexa.ui.engine
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import kotlin.math.roundToInt
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -108,6 +118,8 @@ fun EngineSheetContent(
     onKill: () -> Unit,
     onResetContext: () -> Unit,
     onOpenSettings: () -> Unit,
+    /** (decode, prefill) tokens/s of this chat's recent replies, oldest first. */
+    chatSpeeds: List<Pair<Double, Double>> = emptyList(),
 ) {
     val c = Hexa.colors
     val st = ui.status
@@ -188,6 +200,12 @@ fun EngineSheetContent(
             if (it == LaptopPolicy.Queue) "Wait for it" else "Interrupt it"
         }, onLaptopPolicy)
 
+        if (chatSpeeds.size >= 2) {
+            Spacer(Modifier.height(24.dp))
+            SectionLabel("Speed in this chat")
+            ChatSpeed(chatSpeeds)
+        }
+
         if (st.reachable && (st.tokS > 0.05 || st.stageTotalMs > 0.5)) {
             Spacer(Modifier.height(24.dp))
             SectionLabel("Last reply")
@@ -212,6 +230,88 @@ fun EngineSheetContent(
                 Text("Precision, sampling, tools, instructions", style = HexaType.caption, color = c.inkMuted)
             }
         }
+    }
+}
+
+/**
+ * Two stat tiles (average writing and reading speed) over a sparkline of each reply's writing
+ * speed, newest point in the accent. Touch and drag along the line to read any reply's figure.
+ */
+@Composable
+private fun ChatSpeed(speeds: List<Pair<Double, Double>>) {
+    val c = Hexa.colors
+    val decode = speeds.map { it.first }
+    val prefill = speeds.map { it.second }.filter { it > 0.05 }
+    var picked by remember(speeds) { mutableStateOf<Int?>(null) }
+    // Same tiles as "Last reply" below, so the two sections read as one system.
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        StatTile(String.format(java.util.Locale.US, "%.1f", decode.average()), "avg writing t/s", Modifier.weight(1f))
+        if (prefill.isNotEmpty()) {
+            StatTile(String.format(java.util.Locale.US, "%.0f", prefill.average()), "avg reading t/s", Modifier.weight(1f))
+        }
+        StatTile("${decode.size}", "replies", Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(12.dp))
+    val lo = decode.min(); val hi = decode.max()
+    val line = c.inkMuted; val accent = c.stateWarm; val ring = c.surface; val guide = c.line
+    androidx.compose.foundation.Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .semantics {
+                contentDescription = "Writing speed of the last ${decode.size} replies, from " +
+                    String.format(java.util.Locale.US, "%.1f to %.1f tokens per second", lo, hi)
+            }
+            .pointerInput(speeds) {
+                fun pick(x: Float) {
+                    val step = size.width / (decode.size - 1).coerceAtLeast(1)
+                    picked = (x / step).roundToInt().coerceIn(0, decode.lastIndex)
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    pick(down.position.x)
+                    do {
+                        val ev = awaitPointerEvent()
+                        ev.changes.firstOrNull()?.let { if (it.pressed) { pick(it.position.x); it.consume() } }
+                    } while (ev.changes.any { it.pressed })
+                }
+            }
+    ) {
+        val pad = 6.dp.toPx()
+        val span = (hi - lo).takeIf { it > 1e-6 } ?: 1.0
+        val stepX = (size.width - pad * 2) / (decode.size - 1)
+        fun pt(i: Int) = androidx.compose.ui.geometry.Offset(
+            pad + i * stepX,
+            (pad + (1 - (decode[i] - lo) / span) * (size.height - pad * 2)).toFloat().let { if (hi - lo < 1e-6) size.height / 2 else it },
+        )
+        val path = androidx.compose.ui.graphics.Path().apply {
+            moveTo(pt(0).x, pt(0).y)
+            for (i in 1..decode.lastIndex) lineTo(pt(i).x, pt(i).y)
+        }
+        drawPath(path, line, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+        picked?.let { i ->
+            drawLine(guide, androidx.compose.ui.geometry.Offset(pt(i).x, 0f), androidx.compose.ui.geometry.Offset(pt(i).x, size.height), 1.dp.toPx())
+            drawCircle(ring, 6.dp.toPx(), pt(i)); drawCircle(line, 4.dp.toPx(), pt(i))
+        }
+        val last = pt(decode.lastIndex)
+        drawCircle(ring, 6.dp.toPx(), last)
+        drawCircle(accent, 4.dp.toPx(), last)
+    }
+    Spacer(Modifier.height(6.dp))
+    val p = picked
+    Text(
+        if (p != null) String.format(java.util.Locale.US, "Reply %d of %d: %.1f t/s", p + 1, decode.size, decode[p])
+        else String.format(java.util.Locale.US, "Writing speed per reply, %.1f to %.1f t/s. Touch to inspect.", lo, hi),
+        style = HexaType.caption, color = c.inkMuted,
+    )
+}
+
+@Composable
+private fun StatTile(value: String, label: String, modifier: Modifier = Modifier) {
+    val c = Hexa.colors
+    Column(modifier.clip(RoundedCornerShape(14.dp)).background(c.raised).padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Text(value, style = HexaType.title.copy(fontFeatureSettings = "tnum"), color = c.ink)
+        Text(label, style = HexaType.caption, color = c.inkMuted)
     }
 }
 
